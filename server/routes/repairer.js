@@ -24,7 +24,7 @@ export function registerRepairer(router) {
   /** 我的工作台：维修人员信息 + 工单统计。 */
   router.get('/api/repairer/overview', async (ctx) => {
     const me = await requireRole(ctx, 'repairer');
-    const tickets = await all('SELECT * FROM tickets WHERE assignee = ? ORDER BY created_at DESC', me.name);
+    const tickets = await all('SELECT * FROM tickets WHERE repairer_id = ? ORDER BY created_at DESC', me.id);
     return {
       me: { id: me.id, name: me.name, phone: me.phone, specialty: me.specialty, status: me.status, note: me.note },
       stats: {
@@ -58,7 +58,7 @@ export function registerRepairer(router) {
   /** 指派给我的工单（assignee 按维修人员姓名关联）。 */
   router.get('/api/repairer/tickets', async (ctx) => {
     const me = await requireRole(ctx, 'repairer');
-    const tickets = await all('SELECT * FROM tickets WHERE assignee = ? ORDER BY created_at DESC', me.name);
+    const tickets = await all('SELECT * FROM tickets WHERE repairer_id = ? ORDER BY created_at DESC', me.id);
     return {
       tickets: await Promise.all(tickets.map(async (t) => ({
         ...t,
@@ -73,7 +73,7 @@ export function registerRepairer(router) {
     const me = await requireRole(ctx, 'repairer');
     const ticket = await get('SELECT * FROM tickets WHERE id = ?', ctx.params.id);
     if (!ticket) throw notFound('没有这张工单');
-    if (ticket.assignee !== me.name) throw badRequest('这张工单没有指派给你');
+    if (ticket.repairer_id !== me.id) throw badRequest('这张工单没有指派给你');
     const status = ctx.body.status;
     if (!TICKET_STATUS.includes(status)) throw badRequest('状态只能是 open/processing/resolved');
     await run('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?',
@@ -87,7 +87,7 @@ export function registerRepairer(router) {
     const me = await requireRole(ctx, 'repairer');
     const ticket = await get('SELECT * FROM tickets WHERE id = ?', ctx.params.id);
     if (!ticket) throw notFound('没有这张工单');
-    if (ticket.assignee !== me.name) throw badRequest('这张工单没有指派给你');
+    if (ticket.repairer_id !== me.id) throw badRequest('这张工单没有指派给你');
     const body = String(ctx.body.body || '').trim();
     if (!body) throw badRequest('要填写维修记录内容');
     await run('INSERT INTO ticket_replies (id, ticket_id, author, role, body, created_at) VALUES (?, ?, ?, ?, ?, ?)',

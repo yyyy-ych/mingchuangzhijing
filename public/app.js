@@ -3800,7 +3800,7 @@ document.addEventListener('click', async (e) => {
         if (!a) return;
         const cats = S.admin.data?.categories || [];
         const deviceLabel = a.kind ? `${cats.find((c) => c.key === a.kind)?.label || a.kind}` : '学习终端';
-        const staff = S.admin.staff || [];
+        const repairers = (S.admin.repairers || []).filter((r) => r.status === 'active');
         openModal({
           title: '派发工单',
           sub: `归属家庭：${a.family} · 反馈设备：${deviceLabel}`,
@@ -3817,7 +3817,7 @@ document.addEventListener('click', async (e) => {
               <label>维修人员</label>
               <select class="select" id="dt-assign">
                 <option value="" selected disabled>选择维修人员</option>
-                ${staff.map((s) => `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join('') || '<option value="" disabled>暂无维修人员账号</option>'}
+                ${repairers.map((r) => `<option value="${esc(r.id)}" data-name="${esc(r.name)}">${esc(r.name)}${r.specialty ? `（${esc(r.specialty)}）` : ''}</option>`).join('') || '<option value="" disabled>暂无可派单的在岗维修人员</option>'}
               </select>
             </div>`,
           footer: `<button class="btn btn-primary" data-act="alert-dispatch-confirm" data-id="${a.id}">创建并派发</button>`
@@ -3828,12 +3828,14 @@ document.addEventListener('click', async (e) => {
         const a = (S.admin.data?.alerts || []).find((x) => x.id === el.dataset.id);
         if (!a) return;
         const title = document.getElementById('dt-title')?.value.trim();
-        const assignee = document.getElementById('dt-assign')?.value;
+        const sel = document.getElementById('dt-assign');
+        const repairerId = sel?.value;
+        const assignee = sel?.selectedOptions?.[0]?.dataset.name || '';
         if (!title) return toast('给工单写个标题', 'bad');
-        if (!assignee) return toast('选择维修人员', 'bad');
+        if (!repairerId) return toast('选择维修人员', 'bad');
         await api('/api/admin/tickets', { method: 'POST', body: {
           title, body: document.getElementById('dt-body')?.value.trim(),
-          familyId: a.familyId, deviceId: a.device_id, kind: a.kind, assignee
+          familyId: a.familyId, deviceId: a.device_id, kind: a.kind, repairerId, assignee
         }});
         await api(`/api/admin/alerts/${a.id}/ack`, { method: 'POST', body: {} });
         closeModal();

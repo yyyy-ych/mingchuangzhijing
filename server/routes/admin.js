@@ -322,10 +322,10 @@ export function registerAdmin(router) {
   router.get('/api/admin/repairers', async (ctx) => {
     await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
     const rows = await all('SELECT * FROM repairers ORDER BY created_at');
-    // 工单负载：未完结工单按 assignee（姓名）归到维修人员头上
-    const open = await all("SELECT assignee, COUNT(*) AS n FROM tickets WHERE status != 'resolved' AND assignee IS NOT NULL GROUP BY assignee");
-    const loadMap = Object.fromEntries(open.map((x) => [x.assignee, Number(x.n)]));
-    return { repairers: rows.map((r) => ({ ...r, openTickets: loadMap[r.name] || 0 })) };
+    // 工单负载：未完结工单按 repairer_id（精确）归到维修人员头上
+    const open = await all("SELECT repairer_id, COUNT(*) AS n FROM tickets WHERE status != 'resolved' AND repairer_id IS NOT NULL GROUP BY repairer_id");
+    const loadMap = Object.fromEntries(open.map((x) => [x.repairer_id, Number(x.n)]));
+    return { repairers: rows.map((r) => ({ ...r, openTickets: loadMap[r.id] || 0 })) };
   });
 
   router.post('/api/admin/repairers', async (ctx) => {
@@ -624,6 +624,15 @@ export function registerAdmin(router) {
     const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
     const title = String(ctx.body.title || '').trim();
     if (!title) throw badRequest('给工单写个标题');
+    // 派单到具体维修人员（按 id 精确关联，只出现在该维修人员账号）
+    const repairerId = String(ctx.body.repairerId || '');
+    let assignee = null;
+    if (repairerId) {
+      const rp = await get('SELECT * FROM repairers WHERE id = ?', repairerId);
+      if (!rp) throw badRequest('没有这个维修人员');
+      if (rp.status !== 'active') throw badRequest('该维修人员不在岗，不能派单');
+      assignee = rp.name;
+    }
     const deviceId = String(ctx.body.deviceId || '');
     let kind = String(ctx.body.kind || '');
     if (deviceId) {
@@ -634,13 +643,13 @@ export function registerAdmin(router) {
     }
     const id = uid('tk_');
     await run(
-      `INSERT INTO tickets (id, family_id, device_id, kind, title, body, status, priority, assignee, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)`,
+      `INSERT INTO tickets (id, family_id, device_id, kind, title, body, status, priority, assignee, repairer_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)`,
       id, ctx.body.familyId || null, deviceId || null, kind || null, title, ctx.body.body || '',
-      ctx.body.priority === 'high' ? 'high' : 'normal', ctx.body.assignee || null,
+      ctx.body.priority === 'high' ? 'high' : 'normal', assignee, repairerId || null,
       new Date().toISOString(), new Date().toISOString()
     );
-    await audit(user, 'ticket.create', id, title);
+    await audit(user, 'ticket.create', id, `${title} → ${assignee || '未指派'}`);
     return { ok: true, ticket: await get('SELECT * FROM tickets WHERE id = ?', id) };
   });
 

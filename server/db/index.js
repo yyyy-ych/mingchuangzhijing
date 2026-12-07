@@ -368,7 +368,8 @@ CREATE TABLE IF NOT EXISTS tickets (
   body TEXT,
   status TEXT,                    -- open | processing | resolved
   priority TEXT,
-  assignee TEXT,
+  assignee TEXT,                  -- 维修人员姓名（展示用）
+  repairer_id TEXT,               -- 维修人员 id（精确关联，工单只归该维修人员）
   created_at TEXT,
   updated_at TEXT
 );
@@ -610,6 +611,8 @@ async function initDb() {
     for (const col of ['username', 'pin']) {
       try { await c.execute(`ALTER TABLE repairers ADD COLUMN ${col} TEXT`); } catch { /* 已存在 */ }
     }
+    // 迁移：工单表补 repairer_id 列（精确关联维修人员）
+    try { await c.execute(`ALTER TABLE tickets ADD COLUMN repairer_id TEXT`); } catch { /* 已存在 */ }
     // 兜底：演示维修人员补登录账号（旧数据 username 为空时补齐，密码统一 1234）
     for (const [id, username] of [['rp_demo_wang', 'wang'], ['rp_demo_li', 'li'], ['rp_demo_zhao', 'zhao']]) {
       const rp = await get(`SELECT id FROM repairers WHERE id = ? AND (username IS NULL OR username = '')`, id);
