@@ -13,7 +13,7 @@ const CONTENT_GUIDE = [
 ];
 
 export function registerMeta(router) {
-  router.get('/api/meta/bootstrap', () => ({
+  router.get('/api/meta/bootstrap', async () => ({
     product: {
       name: '明窗·智学舱',
       tagline: '一张桌子，一个伴',
@@ -32,7 +32,7 @@ export function registerMeta(router) {
     postureStandard: POSTURE_STANDARD,
     contentGuide: CONTENT_GUIDE,
     llm: llmStatus(),
-    demoAccounts: all('SELECT username, name, role, grade FROM users ORDER BY role')
+    demoAccounts: await all('SELECT username, name, role, grade FROM users ORDER BY role')
   }));
 
   router.get('/api/meta/llm', () => llmStatus());
@@ -64,12 +64,12 @@ export function registerMeta(router) {
     };
   });
 
-  router.get('/api/meta/health', () => ({
+  router.get('/api/meta/health', async () => ({
     ok: true,
-    families: Number(get('SELECT COUNT(*) AS n FROM families')?.n || 0),
-    children: Number(get('SELECT COUNT(*) AS n FROM users WHERE role = ?', 'child')?.n || 0),
-    devices: Number(get('SELECT COUNT(*) AS n FROM devices')?.n || 0),
-    knowledgePoints: Number(get('SELECT COUNT(*) AS n FROM knowledge_points')?.n || 0),
+    families: Number((await get('SELECT COUNT(*) AS n FROM families'))?.n || 0),
+    children: Number((await get('SELECT COUNT(*) AS n FROM users WHERE role = ?', 'child'))?.n || 0),
+    devices: Number((await get('SELECT COUNT(*) AS n FROM devices'))?.n || 0),
+    knowledgePoints: Number((await get('SELECT COUNT(*) AS n FROM knowledge_points'))?.n || 0),
     time: new Date().toISOString()
   }));
 }
