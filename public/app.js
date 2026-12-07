@@ -2461,6 +2461,7 @@ function adminRepairReports() {
           <div class="row wrap" style="gap:8px;margin-top:10px">
             ${r.status === 'pending' ? `<button class="btn btn-ghost btn-sm" data-act="repair-report-status" data-id="${r.id}" data-status="read">标记已读</button>` : ''}
             ${r.status !== 'resolved' ? `<button class="btn btn-primary btn-sm" data-act="repair-report-status" data-id="${r.id}" data-status="resolved">标记已处理</button>` : ''}
+            <button class="btn btn-danger btn-sm" data-act="repair-report-del" data-id="${r.id}" data-title="${esc(r.title || '')}">删除</button>
           </div>
         </div>`).join('') : '<div class="muted small">还没有上报记录。</div>'}
       </div>
@@ -3654,6 +3655,22 @@ document.addEventListener('click', async (e) => {
       if (act === 'repair-report-status') {
         await api(`/api/admin/repairer-reports/${el.dataset.id}/status`, { method: 'POST', body: { status: el.dataset.status } });
         await loadAdmin(); renderShell(); toast('上报状态已更新', 'good');
+        return;
+      }
+      if (act === 'repair-report-del') {
+        openModal({
+          title: '删除上报',
+          sub: `确定删除「${el.dataset.title || '这条上报'}」吗？`,
+          body: '<div class="muted small">此操作不可恢复。</div>',
+          footer: `<button class="btn btn-ghost" data-act="close-modal">取消</button>
+                   <button class="btn btn-primary" data-act="repair-report-del-confirm" data-id="${el.dataset.id}">确认删除</button>`
+        });
+        return;
+      }
+      if (act === 'repair-report-del-confirm') {
+        await api(`/api/admin/repairer-reports/${el.dataset.id}`, { method: 'DELETE' });
+        closeModal();
+        await loadAdmin(); renderShell(); toast('上报已删除', 'good');
         return;
       }
       if (act === 'repairer-filter') {

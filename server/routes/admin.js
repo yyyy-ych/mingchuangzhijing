@@ -402,6 +402,15 @@ export function registerAdmin(router) {
     return { ok: true };
   });
 
+  router.delete('/api/admin/repairer-reports/:id', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    const rp = await get('SELECT * FROM repairer_reports WHERE id = ?', ctx.params.id);
+    if (!rp) throw notFound('没有这条上报');
+    await run('DELETE FROM repairer_reports WHERE id = ?', rp.id);
+    await audit(user, 'repairer_report.delete', rp.id, rp.title);
+    return { ok: true };
+  });
+
   router.post('/api/admin/alerts/:id/ack', async (ctx) => {
     const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin', 'support');
     const alert = await get('SELECT * FROM alerts WHERE id = ?', ctx.params.id);
