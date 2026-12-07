@@ -269,6 +269,15 @@ function renderPortalLogin(mode = 'login') {
 
     <div class="login-form">
       <div class="login-panel">${card}</div>
+      <div class="login-panel" style="margin-top:12px">
+        <h3 style="margin:0 0 10px">打开各端</h3>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-ghost" data-act="open-app" data-role="child">👧 孩子端</button>
+          <button class="btn btn-ghost" data-act="open-app" data-role="parent">👨‍👩‍👧 家长端</button>
+          <button class="btn btn-ghost" data-act="open-app" data-role="repairer">🛠 维修端</button>
+        </div>
+        <p class="login-tip" style="margin-top:8px">孩子端 / 家长端 / 维修端是独立 App 窗口，点击后单独打开，和管理端互不影响。</p>
+      </div>
     </div>
   </div>`;
 }
