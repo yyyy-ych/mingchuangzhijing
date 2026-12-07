@@ -1843,21 +1843,21 @@ function parentDevice() {
       : '<div class="notice">还没有绑定设备。绑定后可以在这里管理固件、监护授权和成员。</div>'}
 
     <div class="mine-card" style="margin-top:14px">
-      <div class="mine-card-hd"><h3>房间部件</h3><span class="chip">只读 · 由孩子端控制</span></div>
+      <div class="mine-card-hd"><h3>房间部件</h3><span class="chip">家长可控制 · 与孩子端同步</span></div>
       <div class="mine-body">
         ${roomDevices.length ? `
           <div class="device-grid">
             ${roomDevices.map((dv) => {
               const [onText, offText] = ROOM_ON_OFF[dv.kind] || ['开启', '关闭'];
               return `
-              <div class="device-tile ${dv.on ? 'on' : ''}">
+              <button class="device-tile ${dv.on ? 'on' : ''}" data-act="parent-room-toggle" data-id="${dv.id}">
                 <span class="d-ico">${dv.icon}</span>
                 <b>${esc(dv.name)}</b>
                 <small>${esc(dv.on ? onText : offText)}</small>
-              </div>`;
+              </button>`;
             }).join('')}
           </div>
-          <div class="tiny muted" style="margin-top:10px">镜头挡片、麦克风、采集指示灯在孩子进入私人区时会自动合上、断电、熄灭。</div>`
+          <div class="tiny muted" style="margin-top:10px">点一下即可开关。镜头挡片、麦克风、采集指示灯在孩子进入私人区时会自动合上、断电、熄灭。</div>`
           : '<div class="muted small">暂无房间部件数据。</div>'}
       </div>
     </div>
@@ -3145,6 +3145,13 @@ document.addEventListener('click', async (e) => {
 
     /* ------------------------------ 家长端 ------------------------------ */
     if (S.user.role === 'parent') {
+      if (act === 'parent-room-toggle') {
+        const out = await api(`/api/parent/room-devices/${el.dataset.id}/toggle`, { method: 'POST', body: {} });
+        const idx = (S.parent.roomDevices || []).findIndex((d) => d.id === out.device?.id);
+        if (idx >= 0 && out.device) S.parent.roomDevices[idx] = { ...S.parent.roomDevices[idx], ...out.device };
+        renderShell();
+        return;
+      }
       if (act === 'feedback-submit') {
         const deviceId = document.getElementById('fb-device')?.value;
         const message = document.getElementById('fb-message')?.value.trim();

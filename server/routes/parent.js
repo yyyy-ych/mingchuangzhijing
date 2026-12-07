@@ -1,6 +1,6 @@
 import { all, get, run } from '../db/index.js';
 import { NEGOTIATION_POLICY, bandOf as bandByGrade } from '../config/domain.js';
-import { badRequest, localDate, notFound, uid } from '../lib/http.js';
+import { badRequest, localDate, notFound, nowIso, uid } from '../lib/http.js';
 import { childrenOfParent, requireRole, resolveChild } from '../lib/auth.js';
 import { dailyReport, tasksOf, weeklyReport } from '../engines/reports.js';
 import { applyReply, freeQuota, splitSegments } from '../engines/negotiation.js';
@@ -377,6 +377,20 @@ export function registerParent(router) {
           user.family_id
         );
     return { devices: rows };
+  });
+
+  /** 家长切换房间部件开关：与孩子端操作同一份数据，状态双向同步。 */
+  router.post('/api/parent/room-devices/:id/toggle', async (ctx) => {
+    const user = await requireRole(ctx, 'parent');
+    const device = await get('SELECT * FROM room_devices WHERE id = ? AND family_id = ?', ctx.params.id, user.family_id);
+    if (!device) throw notFound('没有这个设备');
+    await run('UPDATE room_devices SET is_on = 1 - is_on, updated_at = ? WHERE id = ?', nowIso(), device.id);
+    const updated = await get(
+      `SELECT rd.id, rd.child_id, rd.kind, rd.name, rd.icon, rd.is_on AS "on", rd.is_gate, u.name AS child_name
+         FROM room_devices rd JOIN users u ON u.id = rd.child_id WHERE rd.id = ?`,
+      device.id
+    );
+    return { ok: true, device: updated };
   });
 
   /** 设备反馈：家长可选设备并描述出现的情况，提交后生成管理端告警。 */
