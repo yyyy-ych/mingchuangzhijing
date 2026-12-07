@@ -17,7 +17,7 @@ const S = {
   parent: { childId: null, overview: null, objections: null, parse: null, children: [], corrections: null, notifications: [], boundary: null, subscription: null, templates: [], sub: null },
   pendingOcr: null,
   admin: { data: null, audit: null, families: null, familyId: null, famView: 'list', devView: 'list', devFamilyId: null, devFilter: 'all', alertFilter: 'all', ticketFilter: 'all', config: null, content: null, tone: null, subscriptions: null, compliance: null },
-  repairer: { me: null, stats: null, tickets: [], filter: 'open' },
+  repairer: { me: null, stats: null, tickets: [], reports: [], filter: 'open', draftImage: null },
   spec: { overview: null, links: null, machines: null, levels: null, redlines: null, scenarios: null, flags: null }
 };
 
@@ -72,11 +72,13 @@ const ROLE_TABS = {
     { key: 'devices', label: '设备激活', icon: '▣', group: '设备运维' },
     { key: 'alerts', label: '设备告警', icon: '!', group: '设备运维' },
     { key: 'repairers', label: '维修人员', icon: '⚙', group: '设备运维' },
+    { key: 'repair-reports', label: '维修上报', icon: '📷', group: '设备运维' },
     { key: 'subs', label: '订阅管理', icon: '¥', group: '商业与合规' },
     { key: 'orders', label: '订单管理', icon: '⇄', group: '商业与合规' }
   ],
   repairer: [
     { key: 'tickets', label: '我的工单', icon: '▣', group: '工作' },
+    { key: 'report', label: '现场上报', icon: '📷', group: '工作' },
     { key: 'me', label: '我的', icon: '⚙', group: '工作' }
   ]
 };
@@ -505,10 +507,12 @@ const VIEW_META = {
     alerts: ['设备告警', '家长反馈与派发工单'],
     subs: ['订阅管理', '三种套餐、续费与退款'],
     orders: ['订单管理', '硬件购买与订阅流水'],
-    repairers: ['维修人员', '维修团队台账、在岗状态与工单负载']
+    repairers: ['维修人员', '维修团队台账、在岗状态与工单负载'],
+    'repair-reports': ['维修上报', '维修人员拍照上报的现场情况']
   },
   repairer: {
     tickets: ['我的工单', '指派给我的设备维修工单'],
+    report: ['现场上报', '拍照上报维修现场给管理后台'],
     me: ['我的', '我的维修人员信息']
   }
 };
@@ -2014,15 +2018,17 @@ function parentRules() {
    维修端
    ============================================================ */
 async function loadRepairer() {
-  const [overview, tickets] = await Promise.all([
-    api('/api/repairer/overview'), api('/api/repairer/tickets')
+  const [overview, tickets, reports] = await Promise.all([
+    api('/api/repairer/overview'), api('/api/repairer/tickets'), api('/api/repairer/reports')
   ]);
   S.repairer.me = overview.me;
   S.repairer.stats = overview.stats;
   S.repairer.tickets = tickets.tickets || [];
+  S.repairer.reports = reports.reports || [];
 }
 
 function renderRepairer(tab) {
+  if (tab === 'report') return renderRepairerReport();
   if (tab === 'me') return renderRepairerMe();
   return renderRepairerTickets();
 }
@@ -2089,6 +2095,69 @@ function renderRepairerMe() {
   </div>`;
 }
 
+function renderRepairerReport() {
+  const reports = S.repairer.reports || [];
+  const STATUS = { pending: ['待处理', 'red'], read: ['已读', 'gold'], resolved: ['已处理', 'green'] };
+  return `
+  <div class="stack">
+    <div class="notice"><b>现场上报：</b>维修过程中发现问题、需要平台介入或留档时，拍照并填写说明上报到管理后台，管理员会在后台查看处理。</div>
+    <button class="btn btn-primary btn-block" data-act="repairer-report-new">📷 拍照上报</button>
+    <div class="card" style="margin-top:12px">
+      <div class="card-hd"><h3>我的上报</h3><span class="chip">共 ${reports.length} 条</span></div>
+      <div class="card-bd">
+        ${reports.length ? reports.map((r) => `
+        <div class="ticket-card" style="border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px">
+          <div class="row" style="justify-content:space-between;align-items:center">
+            <b>${esc(r.title || '（无标题）')}</b>
+            <span class="chip ${STATUS[r.status]?.[1] || ''}">${STATUS[r.status]?.[0] || r.status}</span>
+          </div>
+          ${r.image ? `<img src="${r.image}" alt="" style="max-width:100%;border-radius:8px;margin-top:8px;max-height:220px;object-fit:cover" />` : ''}
+          ${r.body ? `<div class="muted small" style="margin-top:8px">${esc(r.body)}</div>` : ''}
+          <div class="tiny muted" style="margin-top:6px">${new Date(r.created_at).toLocaleString('zh-CN', { hour12: false })}</div>
+        </div>`).join('') : '<div class="muted small">还没有上报记录。</div>'}
+      </div>
+    </div>
+  </div>`;
+}
+
+/** 图片压缩：缩放到 maxW 宽、quality 质量，输出 jpeg dataURL。 */
+function compressImage(file, maxW = 900, quality = 0.7) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const scale = Math.min(1, maxW / img.width);
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.onerror = () => reject(new Error('图片读取失败'));
+      img.src = reader.result;
+    };
+    reader.onerror = () => reject(new Error('图片读取失败'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function pickRepairImage(cb) {
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'image/*';
+  input.capture = 'environment';
+  input.style.display = 'none';
+  input.onchange = async () => {
+    const file = input.files?.[0];
+    input.remove();
+    if (!file) return;
+    try { cb(await compressImage(file)); } catch (e) { toast(e.message, 'bad'); }
+  };
+  document.body.appendChild(input);
+  input.click();
+}
+
 /* ============================================================
    管理端
    ============================================================ */
@@ -2107,15 +2176,16 @@ async function loadAdmin() {
     S.admin.compliance = {};
     return;
   }
-  const [data, fam, config, content, tone, subscriptions, assets, staff, repairers] = await Promise.all([
+  const [data, fam, config, content, tone, subscriptions, assets, staff, repairers, repairReports] = await Promise.all([
     api('/api/admin/dashboard'), api('/api/admin/families'),
     api('/api/admin/config'), api('/api/admin/content'), api('/api/admin/tone'),
     api('/api/admin/subscriptions'), api('/api/admin/assets'),
-    api('/api/admin/staff'), api('/api/admin/repairers')
+    api('/api/admin/staff'), api('/api/admin/repairers'), api('/api/admin/repairer-reports')
   ]);
   S.admin.data = { ...data, assets: assets.assets, categories: assets.categories };
   S.admin.staff = staff.staff || [];
   S.admin.repairers = repairers.repairers || [];
+  S.admin.repairReports = repairReports.reports || [];
   S.admin.families = fam.families;
   S.admin.config = config;
   S.admin.content = content;
@@ -2150,6 +2220,7 @@ function renderAdmin(tab) {
   if (tab === 'subs') return adminSubs();
   if (tab === 'orders') return adminOrders();
   if (tab === 'repairers') return adminRepairers();
+  if (tab === 'repair-reports') return adminRepairReports();
   return adminOverview();
 }
 
@@ -2362,6 +2433,36 @@ function adminRepairers() {
             </tr>`).join('') || '<tr><td colspan="7" class="muted small">没有符合条件的人员。</td></tr>'}
           </tbody></table>
         </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+function adminRepairReports() {
+  const reports = S.admin.repairReports || [];
+  const STATUS = { pending: ['待处理', 'red'], read: ['已读', 'gold'], resolved: ['已处理', 'green'] };
+  return `
+  <div class="stack">
+    <div class="notice"><b>维修上报：</b>维修人员在维修端拍照上报的现场情况。查看后可标记「已读」，处理完毕后标记「已处理」。</div>
+    <div class="card">
+      <div class="card-hd"><h3>上报列表</h3><span class="chip">共 ${reports.length} 条</span></div>
+      <div class="card-bd">
+        ${reports.length ? reports.map((r) => `
+        <div class="ticket-card" style="border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px">
+          <div class="row" style="justify-content:space-between;align-items:center">
+            <div>
+              <b>${esc(r.title || '（无标题）')}</b>
+              <div class="tiny muted">${esc(r.repairer_name)} · ${new Date(r.created_at).toLocaleString('zh-CN', { hour12: false })}</div>
+            </div>
+            <span class="chip ${STATUS[r.status]?.[1] || ''}">${STATUS[r.status]?.[0] || r.status}</span>
+          </div>
+          ${r.image ? `<img src="${r.image}" alt="" style="max-width:100%;border-radius:8px;margin-top:8px;max-height:260px;object-fit:cover" />` : ''}
+          ${r.body ? `<div class="muted small" style="margin-top:8px">${esc(r.body)}</div>` : ''}
+          <div class="row wrap" style="gap:8px;margin-top:10px">
+            ${r.status === 'pending' ? `<button class="btn btn-ghost btn-sm" data-act="repair-report-status" data-id="${r.id}" data-status="read">标记已读</button>` : ''}
+            ${r.status !== 'resolved' ? `<button class="btn btn-primary btn-sm" data-act="repair-report-status" data-id="${r.id}" data-status="resolved">标记已处理</button>` : ''}
+          </div>
+        </div>`).join('') : '<div class="muted small">还没有上报记录。</div>'}
       </div>
     </div>
   </div>`;
@@ -3550,6 +3651,11 @@ document.addEventListener('click', async (e) => {
         await loadAdmin(); renderShell(); toast('已从维修台账删除', 'good');
         return;
       }
+      if (act === 'repair-report-status') {
+        await api(`/api/admin/repairer-reports/${el.dataset.id}/status`, { method: 'POST', body: { status: el.dataset.status } });
+        await loadAdmin(); renderShell(); toast('上报状态已更新', 'good');
+        return;
+      }
       if (act === 'repairer-filter') {
         S.repairer.filter = el.dataset.status;
         renderShell();
@@ -3581,6 +3687,30 @@ document.addEventListener('click', async (e) => {
         await api(`/api/repairer/tickets/${el.dataset.id}/reply`, { method: 'POST', body: { body } });
         closeModal();
         await loadRepairer(); renderShell(); toast('维修记录已提交', 'good');
+        return;
+      }
+      if (act === 'repairer-report-new') {
+        pickRepairImage((dataUrl) => {
+          S.repairer.draftImage = dataUrl;
+          openModal({
+            title: '拍照上报',
+            sub: '图片已自动压缩，提交后上报到管理后台',
+            body: `<img src="${dataUrl}" alt="" style="width:100%;border-radius:8px;margin-bottom:10px" />
+              <div class="field"><label>标题</label><input class="input" id="report-title" placeholder="比如：机械臂关节异响" /></div>
+              <div class="field"><label>说明</label><textarea class="input" id="report-body" rows="3" placeholder="现场情况、需要的支持等"></textarea></div>`,
+            footer: `<button class="btn btn-ghost" data-act="close-modal">取消</button>
+                     <button class="btn btn-primary" data-act="repairer-report-save">上报</button>`
+          });
+        });
+        return;
+      }
+      if (act === 'repairer-report-save') {
+        const title = document.getElementById('report-title')?.value.trim() || '';
+        const body = document.getElementById('report-body')?.value.trim() || '';
+        await api('/api/repairer/reports', { method: 'POST', body: { title, body, image: S.repairer.draftImage } });
+        S.repairer.draftImage = null;
+        closeModal();
+        await loadRepairer(); renderShell(); toast('已上报到管理后台', 'good');
         return;
       }
       if (act === 'rebind-open') {

@@ -550,6 +550,18 @@ CREATE TABLE IF NOT EXISTS repairers (
   created_at TEXT
 );
 
+-- 维修现场上报：维修端拍照上报到管理后台
+CREATE TABLE IF NOT EXISTS repairer_reports (
+  id TEXT PRIMARY KEY,
+  repairer_id TEXT,
+  repairer_name TEXT,
+  title TEXT,
+  body TEXT,
+  image TEXT,                     -- 压缩后的 base64 dataURL（jpeg）
+  status TEXT DEFAULT 'pending',  -- pending 待处理 | read 已读 | resolved 已处理
+  created_at TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_link_events_link_ts ON link_events(link_id, ts);
 CREATE INDEX IF NOT EXISTS idx_tasks_child_date ON tasks(child_id, date);
 CREATE INDEX IF NOT EXISTS idx_posture_session ON posture_samples(session_id);

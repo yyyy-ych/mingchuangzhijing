@@ -385,6 +385,23 @@ export function registerAdmin(router) {
     return { ok: true };
   });
 
+  /* ------------------------------ 维修上报（管理后台） ------------------------------ */
+  router.get('/api/admin/repairer-reports', async (ctx) => {
+    await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    return { reports: await all('SELECT * FROM repairer_reports ORDER BY created_at DESC') };
+  });
+
+  router.post('/api/admin/repairer-reports/:id/status', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    const rp = await get('SELECT * FROM repairer_reports WHERE id = ?', ctx.params.id);
+    if (!rp) throw notFound('没有这条上报');
+    const status = ctx.body.status;
+    if (!['pending', 'read', 'resolved'].includes(status)) throw badRequest('状态只能是 pending/read/resolved');
+    await run('UPDATE repairer_reports SET status = ? WHERE id = ?', status, rp.id);
+    await audit(user, 'repairer_report.status', rp.id, `${rp.status} → ${status}`);
+    return { ok: true };
+  });
+
   router.post('/api/admin/alerts/:id/ack', async (ctx) => {
     const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin', 'support');
     const alert = await get('SELECT * FROM alerts WHERE id = ?', ctx.params.id);

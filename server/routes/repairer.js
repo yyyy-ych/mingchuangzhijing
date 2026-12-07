@@ -36,6 +36,25 @@ export function registerRepairer(router) {
     };
   });
 
+  /** 拍照上报：维修人员把现场情况（含图片）上报到管理后台。 */
+  router.post('/api/repairer/reports', async (ctx) => {
+    const me = await requireRole(ctx, 'repairer');
+    const title = String(ctx.body.title || '').trim();
+    const body = String(ctx.body.body || '').trim();
+    if (!title && !body) throw badRequest('要填写上报标题或说明');
+    const image = String(ctx.body.image || '').slice(0, 2_000_000) || null;
+    await run('INSERT INTO repairer_reports (id, repairer_id, repairer_name, title, body, image, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      uid('rr_'), me.id, me.name, title, body, image, 'pending', new Date().toISOString());
+    await audit(me, 'repairer.report', null, title || body.slice(0, 30));
+    return { ok: true };
+  });
+
+  /** 我的上报历史。 */
+  router.get('/api/repairer/reports', async (ctx) => {
+    const me = await requireRole(ctx, 'repairer');
+    return { reports: await all('SELECT id, title, body, image, status, created_at FROM repairer_reports WHERE repairer_id = ? ORDER BY created_at DESC', me.id) };
+  });
+
   /** 指派给我的工单（assignee 按维修人员姓名关联）。 */
   router.get('/api/repairer/tickets', async (ctx) => {
     const me = await requireRole(ctx, 'repairer');
