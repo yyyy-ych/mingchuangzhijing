@@ -797,18 +797,6 @@ function kidHome() {
       <span class="fun-sticker st1">🌿</span><span class="fun-sticker st2">🌟</span>
     </div>
 
-    <div class="fun-shortcuts">
-      ${[
-        { view: 'tasks', ico: '📝', tone: 'c-blue', l: '今日任务' },
-        { view: 'focus', ico: '⏱️', tone: 'c-gold', l: '专注陪伴' },
-        { tab: 'chat', ico: '💬', tone: 'c-green', l: 'AI陪伴' },
-        { tab: 'shop', ico: '🎁', tone: 'c-pink', l: '商城' }
-      ].map((s) => `
-        <button class="fun-sc" data-act="${s.tab ? 'tab' : 'kid-nav'}" data-${s.tab ? 'tab' : 'view'}="${s.tab || s.view}">
-          <span class="fun-sc-ico ${s.tone}">${s.ico}</span><span>${s.l}</span>
-        </button>`).join('')}
-    </div>
-
     <div class="fun-duo">
       <button class="fun-card yellow" data-act="kid-nav" data-view="tasks">
         <b>今日任务</b>
@@ -823,26 +811,6 @@ function kidHome() {
         <div class="fun-big">${r.focusedMinutes ?? 0}<small>分钟</small></div>
         <span class="fun-go">去查看</span>
         <span class="fun-sticker st4">🐝</span>
-      </button>
-    </div>
-
-    <div class="mine-card">
-      <div class="mine-card-hd"><h3>今日数据</h3><span class="mine-top-chip">🪙 ${coins} 专注币</span></div>
-      <div class="mine-stats">
-        ${[
-          { ico: '✅', tone: 'green', v: `${done}/${tasks.length}`, u: '', l: '今日任务' },
-          { ico: '⏱️', tone: 'blue', v: r.focusedMinutes ?? 0, u: '分', l: '专注时长' },
-          { ico: '🪙', tone: 'gold', v: coins, u: '枚', l: '专注币' },
-          { ico: '🌤️', tone: 'violet', v: free, u: '分', l: '自由额度' }
-        ].map((s) => `
-          <div class="mine-stat">
-            <span class="mine-stat-ico ${s.tone}">${s.ico}</span>
-            <b>${esc(String(s.v))}<small>${s.u}</small></b>
-            <span>${s.l}</span>
-          </div>`).join('')}
-      </div>
-      <button class="btn btn-primary home-cta" data-act="kid-nav" data-view="${session ? 'focus' : 'tasks'}">
-        ${session ? '回到专注陪伴' : tasks.length ? '开始今日任务' : '去看看任务'}
       </button>
     </div>
   </div>`;
@@ -1177,9 +1145,7 @@ function kidMine() {
           { view: 'rules', ico: '📘', tone: 'blue', l: '家庭规则', badge: rulesCount || '' },
           { view: 'nego', ico: '🗣️', tone: 'gold', l: '可协商事项' },
           { view: 'feedback', ico: '📨', tone: 'green', l: '协商反馈', badge: pendingNego || '' },
-          { view: 'devices', ico: '🏠', tone: 'violet', l: '设备操控', badge: devices.length || '' },
-          { tab: 'shop', ico: '🎁', tone: 'gold', l: '商城兑换' },
-          { tab: 'chat', ico: '💬', tone: 'blue', l: 'AI陪伴' }
+          { view: 'devices', ico: '🏠', tone: 'violet', l: '设备操控', badge: devices.length || '' }
         ].map((s) => `
           <button class="mine-service" data-act="${s.tab ? 'tab' : 'kid-nav'}" data-${s.tab ? 'tab' : 'view'}="${s.tab || s.view}">
             <span class="mine-service-ico ${s.tone}">${s.ico}${s.badge ? `<i class="mine-badge">${s.badge}</i>` : ''}</span>
