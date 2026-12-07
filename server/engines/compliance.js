@@ -6,12 +6,12 @@ import { safetyScan, checkTone } from './tone.js';
 const IMMUTABLE = new Set(SWITCH_WHITELIST.filter((s) => s.immutable).map((s) => s.key));
 
 /** 写一条链路事件；幂等键重复时直接忽略，不覆盖。 */
-export function emitLink({ linkId, from, to, event, payload = {}, level = 'L1', idempotencyKey }) {
+export async function emitLink({ linkId, from, to, event, payload = {}, level = 'L1', idempotencyKey }) {
   const link = LINKS.find((l) => l.id === linkId);
   if (!link) throw new Error(`未知链路：${linkId}`);
   if (!['L1', 'L2'].includes(level)) throw new Error('链路只允许传 L1/L2，L0 永不出设备');
   const key = idempotencyKey || uid('lk_');
-  run(
+  await run(
     `INSERT OR IGNORE INTO link_events
       (id, link_id, from_end, to_end, event, payload, level, idempotency_key, ts)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -21,7 +21,7 @@ export function emitLink({ linkId, from, to, event, payload = {}, level = 'L1', 
   return key;
 }
 
-export function linkEvents(limit = 40) {
+export async function linkEvents(limit = 40) {
   return all('SELECT * FROM link_events ORDER BY ts DESC LIMIT ?', Math.min(Number(limit) || 40, 200));
 }
 
@@ -50,12 +50,12 @@ export function assertPayloadLevel(payload) {
 }
 
 /** 红线自检：静态规则 + 可从本机数据库直接测出的动态证据。 */
-export function redlineSelfCheck() {
-  const privateSignalRows = Number(get("SELECT COUNT(*) AS n FROM signal_log WHERE zone IN ('private','care')")?.n || 0);
-  const deniedAudit = Number(get('SELECT COUNT(*) AS n FROM audit_logs WHERE allowed = 0')?.n || 0);
-  const chatRows = Number(get('SELECT COUNT(*) AS n FROM chat_messages')?.n || 0);
-  const rawChat = Number(get("SELECT COUNT(*) AS n FROM chat_messages WHERE role = 'xiaoman' AND (template_id IS NULL OR template_id = '')")?.n || 0);
-  const linkLevels = all('SELECT DISTINCT level FROM link_events').map((r) => r.level);
+export async function redlineSelfCheck() {
+  const privateSignalRows = Number((await get("SELECT COUNT(*) AS n FROM signal_log WHERE zone IN ('private','care')"))?.n || 0);
+  const deniedAudit = Number((await get('SELECT COUNT(*) AS n FROM audit_logs WHERE allowed = 0'))?.n || 0);
+  const chatRows = Number((await get('SELECT COUNT(*) AS n FROM chat_messages'))?.n || 0);
+  const rawChat = Number((await get("SELECT COUNT(*) AS n FROM chat_messages WHERE role = 'xiaoman' AND (template_id IS NULL OR template_id = '')"))?.n || 0);
+  const linkLevels = (await all('SELECT DISTINCT level FROM link_events')).map((r) => r.level);
   const l0InLinks = linkLevels.some((l) => l === 'L0');
   const live = {
     privateSignalRows,
@@ -97,13 +97,21 @@ export function checkTextRedlines(text, band) {
   };
 }
 
-export function dataLevelOverview() {
-  return DATA_LEVELS.map((d) => ({
-    ...d,
-    live: d.level === 'L1'
-      ? { linkEvents: Number(get('SELECT COUNT(*) AS n FROM link_events WHERE level = ?', 'L1')?.n || 0) }
-      : d.level === 'L2'
-        ? { linkEvents: Number(get('SELECT COUNT(*) AS n FROM link_events WHERE level = ?', 'L2')?.n || 0), deniedAudit: Number(get('SELECT COUNT(*) AS n FROM audit_logs WHERE allowed = 0')?.n || 0) }
-        : { storedRows: 0 }
-  }));
+export async function dataLevelOverview() {
+  const rows = [];
+  for (const d of DATA_LEVELS) {
+    let live;
+    if (d.level === 'L1') {
+      live = { linkEvents: Number((await get('SELECT COUNT(*) AS n FROM link_events WHERE level = ?', 'L1'))?.n || 0) };
+    } else if (d.level === 'L2') {
+      live = {
+        linkEvents: Number((await get('SELECT COUNT(*) AS n FROM link_events WHERE level = ?', 'L2'))?.n || 0),
+        deniedAudit: Number((await get('SELECT COUNT(*) AS n FROM audit_logs WHERE allowed = 0'))?.n || 0)
+      };
+    } else {
+      live = { storedRows: 0 };
+    }
+    rows.push({ ...d, live });
+  }
+  return rows;
 }
