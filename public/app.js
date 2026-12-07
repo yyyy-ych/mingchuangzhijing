@@ -31,7 +31,7 @@ const hhmm = (iso) => {
   return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
 };
 const roleLabel = { child: '孩子端', parent: '家长端', admin: '管理端', repairer: '维修端' };
-const APP_FEATURES = 'popup=yes,width=430,height=860,menubar=no,toolbar=no,location=no,status=no';
+const APP_FEATURES = 'width=430,height=860,menubar=no,toolbar=no,scrollbars=no';
 const isAppRole = (role) => role === 'child' || role === 'parent' || role === 'repairer';
 const appPathForRole = (role) => `/app/${role}`;
 const appRoleFromPath = () => (/^\/app\/(child|parent|repairer)\/?$/.exec(location.pathname) || [])[1] || null;
@@ -406,7 +406,19 @@ async function doAdminRegister() {
 }
 
 function openAppWindow(role) {
-  return window.open(appPathForRole(role), `xc_${role}`, APP_FEATURES);
+  const url = appPathForRole(role);
+  const win = window.open(url, `xc_${role}`, APP_FEATURES);
+  if (win) return win;
+  // 弹窗被浏览器拦截时，退化为新标签页打开，保证三个端仍能“单独跳出来”
+  const a = document.createElement('a');
+  a.href = url;
+  a.target = '_blank';
+  a.rel = 'noopener';
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  return null;
 }
 
 function renderLauncher(role) {
@@ -2878,8 +2890,7 @@ document.addEventListener('click', async (e) => {
     }
     if (act === 'open-app') {
       const win = openAppWindow(el.dataset.role);
-      if (!win) toast('浏览器拦住了弹窗，请允许弹窗', 'bad');
-      else win.focus();
+      if (win) win.focus();
       return;
     }
     if (act === 'install-app') {
