@@ -1498,8 +1498,6 @@ function parentHome() {
 
     ${cardOverview()}
 
-    ${cardHomeworkLive()}
-
     ${pending ? `
     <button class="mine-banner" data-act="parent-nav" data-view="nego">
       <span class="mine-banner-ico">🗣️</span>
@@ -1578,33 +1576,6 @@ function cardOverview() {
           <span class="ov-ico">${icons[i % icons.length]}</span>
           <div class="ov-txt"><b>${esc(f.value)}</b><small>${esc(f.label)}</small></div>
         </div>`).join('')}
-    </div>
-  </div>`;
-}
-
-function cardHomeworkLive() {
-  const o = S.parent.overview;
-  return `
-  <div class="card">
-    <div class="card-hd"><h3>作业进展</h3><span class="chip green">系统实时同步</span></div>
-    <div class="card-bd stack">
-      ${(() => {
-        const h = o.homeworkLive;
-        if (!h) return '<div class="muted small">正在汇总…</div>';
-        const s = h.summary || {};
-        return `
-        <div class="row wrap" style="gap:6px">
-          <span class="chip">${s.done || 0}/${s.total || 0} 项完成</span>
-          <span class="chip line">${s.doing || 0} 项进行中</span>
-          <span class="chip gold">专注 ${s.focusedMinutes || 0} 分钟</span>
-        </div>
-        <div class="stack" style="gap:6px">
-          ${(h.items || []).slice(0, 4).map((t) => `
-            <div class="sentence"><b>${esc(t.subject || '作业')}</b><span>${esc(t.title)} · ${esc(t.statusLabel)} · 专注 ${t.focusedMinutes || 0} 分钟</span></div>
-          `).join('')}
-        </div>`;
-      })()}
-      <button class="btn btn-sm btn-soft" data-act="tab" data-tab="study">去录入或批改</button>
     </div>
   </div>`;
 }
