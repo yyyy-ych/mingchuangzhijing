@@ -2347,9 +2347,10 @@ function adminOrders() {
     amount: `¥${o.amount}`,
     status: ({ paid: '已支付', refunded: '已退款' })[o.status] || o.status
   }));
-  const f = S.admin.orderFilters || { family: '', device: '', item: '', status: '' };
+  const f = S.admin.orderFilters || { q: '', family: '', device: '', item: '', status: '' };
   const filtered = rows.filter((r) =>
-    (!f.family || r.fam === f.family)
+    (!f.q || `${r.fam}${r.dev}${r.item}${r.status}`.toLowerCase().includes(String(f.q).toLowerCase()))
+    && (!f.family || r.fam === f.family)
     && (!f.device || r.dev === f.device)
     && (!f.item || r.item === f.item)
     && (!f.status || r.status === f.status)
@@ -2363,7 +2364,7 @@ function adminOrders() {
     { key: 'item', all: '全部项目', val: f.item, list: opts('item') },
     { key: 'status', all: '全部状态', val: f.status, list: opts('status') }
   ];
-  const activeCount = [f.family, f.device, f.item, f.status].filter(Boolean).length;
+  const activeCount = [f.q, f.family, f.device, f.item, f.status].filter(Boolean).length;
   return `
   <div class="stack">
     <div class="notice"><b>订单管理：</b>全部交易流水，含硬件购买（学习终端等）与订阅续费，退款订单会标记为「已退款」。设备列显示该家庭的学习终端套数——一套终端对应一个订阅套餐，两套终端就需要购买两套套餐。订单只用于对账与售后追溯，不影响孩子的隐私键、护眼与安全约束。</div>
@@ -2371,6 +2372,7 @@ function adminOrders() {
       <div class="card-hd"><h3>订单流水</h3><span class="chip">硬件 + 订阅 · ${activeCount ? `筛选出 ${filtered.length}/${rows.length} 笔` : `共 ${rows.length} 笔`}</span></div>
       <div class="card-bd">
         <div class="od-bar">
+          <input class="input" id="od-q" placeholder="家庭 / 设备 / 项目" value="${esc(f.q || '')}" style="max-width:190px" />
           ${fields.map((fd) => `
           <div class="od-field">
             <button class="od-btn ${fd.val ? 'active' : ''} ${open === fd.key ? 'open' : ''}" data-act="od-toggle" data-key="${fd.key}">
@@ -2383,7 +2385,7 @@ function adminOrders() {
           </div>`).join('')}
           <button class="od-go" data-act="od-apply">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"><path d="M3 5h18l-7 8v5l-4 2v-7L3 5z"/></svg>
-            筛选
+            查询
           </button>
           <button class="od-reset" data-act="order-reset">重置</button>
         </div>
@@ -2752,6 +2754,12 @@ function adminAlerts() {
    事件
    ============================================================ */
 document.addEventListener('change', async (e) => {
+  if (e.target.id === 'od-q') {
+    const q = e.target.value.trim();
+    S.admin.orderFilters = { ...(S.admin.orderFilters || { family: '', device: '', item: '', status: '' }), q };
+    renderShell();
+    return;
+  }
   const sig = e.target.closest('[data-sig]');
   if (sig) {
     S.kid.signals[sig.dataset.sig] = sig.value;
@@ -2806,12 +2814,14 @@ document.addEventListener('click', async (e) => {
       return;
     }
     if (act === 'od-pick') {
-      S.admin.orderFilters = { ...(S.admin.orderFilters || { family: '', device: '', item: '', status: '' }), [el.dataset.key]: el.dataset.v || '' };
+      S.admin.orderFilters = { ...(S.admin.orderFilters || { q: '', family: '', device: '', item: '', status: '' }), [el.dataset.key]: el.dataset.v || '' };
       S.admin.odOpen = null;
       renderShell();
       return;
     }
     if (act === 'od-apply') {
+      const q = document.getElementById('od-q')?.value.trim() || '';
+      S.admin.orderFilters = { ...(S.admin.orderFilters || { family: '', device: '', item: '', status: '' }), q };
       S.admin.odOpen = null;
       renderShell();
       return;
@@ -3580,7 +3590,7 @@ document.addEventListener('click', async (e) => {
         return;
       }
       if (act === 'order-reset') {
-        S.admin.orderFilters = { family: '', device: '', item: '', status: '' };
+        S.admin.orderFilters = { q: '', family: '', device: '', item: '', status: '' };
         renderShell();
         return;
       }
