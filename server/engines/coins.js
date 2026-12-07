@@ -9,34 +9,34 @@ import { COIN_RULES } from '../config/domain.js';
 import { localDate, nowIso, uid } from '../lib/http.js';
 import { emitLink } from './compliance.js';
 
-const balanceOf = (childId) => Number(get(
+const balanceOf = async (childId) => Number((await get(
   'SELECT balance_after FROM coin_ledger WHERE child_id = ? ORDER BY ts DESC, rowid DESC LIMIT 1', childId
-)?.balance_after || 0);
+))?.balance_after || 0);
 
-const issuedFor = (childId, date, sessionId) => Number(get(
+const issuedFor = async (childId, date, sessionId) => Number((await get(
   sessionId
     ? 'SELECT COALESCE(SUM(delta),0) AS n FROM coin_issuances WHERE child_id = ? AND session_id = ?'
     : 'SELECT COALESCE(SUM(delta),0) AS n FROM coin_issuances WHERE child_id = ? AND date = ?',
   ...(sessionId ? [childId, sessionId] : [childId, date])
-)?.n || 0);
+))?.n || 0);
 
-function postureOf(sessionId) {
-  const rows = all('SELECT remind_level FROM posture_samples WHERE session_id = ?', sessionId);
+async function postureOf(sessionId) {
+  const rows = await all('SELECT remind_level FROM posture_samples WHERE session_id = ?', sessionId);
   const pass = rows.filter((r) => Number(r.remind_level) === 0).length;
   return { samples: rows.length, rate: rows.length ? Math.round((pass / rows.length) * 100) : 0 };
 }
 
-function planBonusEligible(childId, date) {
-  const plan = get('SELECT authority FROM daily_plans WHERE child_id = ? AND date = ?', childId, date);
+async function planBonusEligible(childId, date) {
+  const plan = await get('SELECT authority FROM daily_plans WHERE child_id = ? AND date = ?', childId, date);
   return Boolean(plan && /child/i.test(String(plan.authority || '')));
 }
 
-function planBonusIssued(childId, date) {
-  return Boolean(get('SELECT id FROM coin_issuances WHERE child_id = ? AND date = ? AND plan_bonus > 0 LIMIT 1', childId, date));
+async function planBonusIssued(childId, date) {
+  return Boolean(await get('SELECT id FROM coin_issuances WHERE child_id = ? AND date = ? AND plan_bonus > 0 LIMIT 1', childId, date));
 }
 
 /** 计算某次专注的应发结果；finalize=false 时只发已确定的基础块。 */
-export function computeAward(session, childId, { completed = false, finalize = false } = {}) {
+export async function computeAward(session, childId, { completed = false, finalize = false } = {}) {
   const r = COIN_RULES;
   const minutes = Math.max(0, Number(session.focused_minutes || 0));
   const events = Array.isArray(session.distraction_events)
@@ -44,7 +44,7 @@ export function computeAward(session, childId, { completed = false, finalize = f
     : JSON.parse(session.distraction_events || '[]');
   const heavy = events.filter((e) => e?.tier === 'heavy').length;
   const pauses = Math.max(0, Number(session.pauses || 0));
-  const posture = postureOf(session.id);
+  const posture = await postureOf(session.id);
   const date = session.date || localDate();
 
   const base = Math.min(Math.floor(minutes / r.perBlockMinutes), r.maxBaseBlocks);
@@ -52,14 +52,14 @@ export function computeAward(session, childId, { completed = false, finalize = f
   const continuity = base >= 1 && pauses <= r.continuityMaxPauses && heavy <= r.continuityMaxHeavy ? 1 : 0;
   const postureBonus = posture.samples >= r.postureMinSamples && posture.rate >= r.postureThreshold ? 1 : 0;
   const completionBonus = completed ? r.completionBonus : 0;
-  const planBonus = finalize && planBonusEligible(childId, date) && !planBonusIssued(childId, date) ? r.planBonus : 0;
+  const planBonus = finalize && await planBonusEligible(childId, date) && !(await planBonusIssued(childId, date)) ? r.planBonus : 0;
   const rawTotal = base + duration + continuity + postureBonus + completionBonus + planBonus;
 
-  const todayIssued = issuedFor(childId, date);
+  const todayIssued = await issuedFor(childId, date);
   const remaining = Math.max(0, r.dailyCap - todayIssued);
   const payable = Math.min(rawTotal, remaining);
   const target = Math.min(finalize ? payable : base, remaining);
-  const already = issuedFor(childId, date, session.id);
+  const already = await issuedFor(childId, date, session.id);
   const delta = Math.max(0, target - already);
 
   return {
@@ -92,20 +92,20 @@ const reasonOf = (a) => [
 ].join('+') + `（${a.focusedMinutes}分钟/坐姿${a.postureRate}%）`;
 
 /** 结算并写账；同一会话重复调用不会重复发放。 */
-export function issueForSession(session, childId, { completed = false, finalize = false } = {}) {
+export async function issueForSession(session, childId, { completed = false, finalize = false } = {}) {
   if (!session || !childId) return null;
-  const a = computeAward(session, childId, { completed, finalize });
+  const a = await computeAward(session, childId, { completed, finalize });
   if (a.delta <= 0) return { delta: 0, award: a };
 
   const ts = nowIso();
-  const balance = balanceOf(childId) + a.delta;
+  const balance = await balanceOf(childId) + a.delta;
   const id = uid('ci_');
-  transaction(() => {
-    run(
+  await transaction(async () => {
+    await run(
       'INSERT INTO coin_ledger (id, child_id, delta, reason, balance_after, ts) VALUES (?, ?, ?, ?, ?, ?)',
       uid('cl_'), childId, a.delta, reasonOf(a), balance, ts
     );
-    run(
+    await run(
       `INSERT INTO coin_issuances
         (id, child_id, session_id, date, formula_version, reason, focused_minutes, pauses, heavy_distractions,
          posture_samples, posture_rate, completed, base_coins, duration_bonus, continuity_bonus,
@@ -115,9 +115,9 @@ export function issueForSession(session, childId, { completed = false, finalize 
       a.postureSamples, a.postureRate, a.completed ? 1 : 0, a.base, a.durationBonus, a.continuityBonus,
       a.postureBonus, a.completionBonus, a.planBonus, a.delta, balance, JSON.stringify(a), ts
     );
-    run('UPDATE focus_sessions SET coins = ? WHERE id = ?', a.alreadyIssued + a.delta, session.id);
+    await run('UPDATE focus_sessions SET coins = ? WHERE id = ?', a.alreadyIssued + a.delta, session.id);
   });
-  emitLink({
+  await emitLink({
     linkId: 'L04', from: 'E0', to: 'E3', event: 'coin.issued',
     payload: { childId, delta: a.delta, sessionId: session.id, version: a.formulaVersion },
     idempotencyKey: `coin_${id}`
@@ -126,22 +126,22 @@ export function issueForSession(session, childId, { completed = false, finalize 
 }
 
 /** 孩子端展示：规则、今日数据、当前会话预估、最近发放明细。 */
-export function coinFormula(childId, date = localDate()) {
+export async function coinFormula(childId, date = localDate()) {
   const rules = COIN_RULES;
-  const focused = Number(get(
+  const focused = Number((await get(
     'SELECT COALESCE(SUM(focused_minutes),0) AS n FROM focus_sessions WHERE child_id = ? AND date = ?', childId, date
-  )?.n || 0);
-  const issued = issuedFor(childId, date);
-  const sessions = all(
+  ))?.n || 0);
+  const issued = await issuedFor(childId, date);
+  const sessions = await all(
     'SELECT id, focused_minutes, pauses, distraction_events, state, coins FROM focus_sessions WHERE child_id = ? AND date = ? ORDER BY started_at DESC LIMIT 8',
     childId, date
   );
   const latest = sessions.find((s) => s.state === 'running') || sessions[0];
-  const preview = latest ? computeAward({ ...latest, date }, childId, { completed: true, finalize: true }) : null;
-  const history = all(
+  const preview = latest ? await computeAward({ ...latest, date }, childId, { completed: true, finalize: true }) : null;
+  const history = (await all(
     'SELECT delta, reason, breakdown, ts FROM coin_issuances WHERE child_id = ? AND date = ? ORDER BY ts DESC LIMIT 8',
     childId, date
-  ).map((row) => {
+  )).map((row) => {
     let detail = null;
     try { detail = JSON.parse(row.breakdown || 'null'); } catch { /* 旧数据忽略 */ }
     return { delta: row.delta, reason: row.reason, ts: row.ts, detail };
@@ -170,11 +170,11 @@ export function coinFormula(childId, date = localDate()) {
 }
 
 /** 演示账号：按同一套公式补当天专注结算，不写死余额。 */
-export function issueDemoDailyCoins(childId) {
+export async function issueDemoDailyCoins(childId) {
   const date = localDate();
-  const rows = all(
+  const rows = await all(
     "SELECT * FROM focus_sessions WHERE child_id = ? AND date = ? AND state = 'done' ORDER BY started_at ASC",
     childId, date
   );
-  rows.forEach((row) => issueForSession(row, childId, { completed: true, finalize: true }));
+  for (const row of rows) await issueForSession(row, childId, { completed: true, finalize: true });
 }

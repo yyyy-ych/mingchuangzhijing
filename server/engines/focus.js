@@ -42,25 +42,25 @@ export function judgePosture(m) {
 
 const sessionState = new Map();
 
-export function startSession({ childId, taskId, minutes, band, mode = '写作业' }) {
-  const existing = get('SELECT * FROM focus_sessions WHERE child_id = ? AND state != ? ORDER BY started_at DESC LIMIT 1', childId, 'done');
+export async function startSession({ childId, taskId, minutes, band, mode = '写作业' }) {
+  const existing = await get('SELECT * FROM focus_sessions WHERE child_id = ? AND state != ? ORDER BY started_at DESC LIMIT 1', childId, 'done');
   if (existing) {
-    run('UPDATE focus_sessions SET state = ?, ended_at = ? WHERE id = ?', 'done', nowIso(), existing.id);
+    await run('UPDATE focus_sessions SET state = ?, ended_at = ? WHERE id = ?', 'done', nowIso(), existing.id);
   }
   const id = uid('fs_');
   const planned = Math.min(Number(minutes) || 15, band.taskMaxMinutes * 2);
-  run(
+  await run(
     `INSERT INTO focus_sessions (id, child_id, task_id, date, started_at, ended_at, planned_minutes, focused_minutes, state, coins, pauses, distraction_events, rest_invites, mode)
      VALUES (?, ?, ?, ?, ?, NULL, ?, 0, 'running', 0, 0, '[]', 0, ?)`,
     id, childId, taskId || null, localDate(), nowIso(), planned, mode
   );
-  if (taskId) run('UPDATE tasks SET status = ? WHERE id = ? AND status != ?', 'doing', taskId, 'done');
+  if (taskId) await run('UPDATE tasks SET status = ? WHERE id = ? AND status != ?', 'doing', taskId, 'done');
   sessionState.set(id, { remindCount: 0, badStreak: 0, lastTier: null });
   return getSession(id);
 }
 
-export const getSession = (id) => {
-  const s = get('SELECT * FROM focus_sessions WHERE id = ?', id);
+export const getSession = async (id) => {
+  const s = await get('SELECT * FROM focus_sessions WHERE id = ?', id);
   if (!s) return null;
   return {
     ...s,
@@ -86,19 +86,19 @@ function distractionTier(band, level, focusedMinutes) {
   return { tier: 'light', action: '只在任务卡上记一笔', notify: false };
 }
 
-export function tickSession({ sessionId, minutes = 1, metrics, distracted = 'none', band }) {
-  const session = getSession(sessionId);
+export async function tickSession({ sessionId, minutes = 1, metrics, distracted = 'none', band }) {
+  const session = await getSession(sessionId);
   if (!session) return null;
   const state = sessionState.get(sessionId) || { remindCount: 0, badStreak: 0, lastTier: null };
   sessionState.set(sessionId, state);
 
   if (session.state === 'running') {
-    run('UPDATE focus_sessions SET focused_minutes = ? WHERE id = ?', session.focused_minutes + Number(minutes), sessionId);
+    await run('UPDATE focus_sessions SET focused_minutes = ? WHERE id = ?', session.focused_minutes + Number(minutes), sessionId);
   }
-  const after = getSession(sessionId);
+  const after = await getSession(sessionId);
 
   const judged = judgePosture(metrics || {});
-  run(
+  await run(
     `INSERT INTO posture_samples (id, session_id, child_id, ts, eye_cm, chest_cm, head_deg, shoulder_deg, feet, back_deg, lux, remind_level, zone)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'study')`,
     uid('ps_'), sessionId, session.child_id, nowIso(),
@@ -118,7 +118,7 @@ export function tickSession({ sessionId, minutes = 1, metrics, distracted = 'non
         action: '连续提醒三次还没坐正，不再说了，改成邀请休息',
         stopReminding: true
       };
-      run('UPDATE focus_sessions SET rest_invites = rest_invites + 1 WHERE id = ?', sessionId);
+      await run('UPDATE focus_sessions SET rest_invites = rest_invites + 1 WHERE id = ?', sessionId);
     } else if (state.badStreak >= 2) {
       state.remindCount += 1;
       const line = build('posture_medium', {}, band);
@@ -142,11 +142,11 @@ export function tickSession({ sessionId, minutes = 1, metrics, distracted = 'non
   const events = after.distraction_events;
   if (distracted !== 'none') {
     events.push({ ts: nowIso(), tier: tier.tier, action: tier.action });
-    run('UPDATE focus_sessions SET distraction_events = ? WHERE id = ?', JSON.stringify(events), sessionId);
+    await run('UPDATE focus_sessions SET distraction_events = ? WHERE id = ?', JSON.stringify(events), sessionId);
   }
 
-  const coin = issueForSession(getSession(sessionId), session.child_id, { completed: false, finalize: false });
-  const fresh = getSession(sessionId);
+  const coin = await issueForSession(await getSession(sessionId), session.child_id, { completed: false, finalize: false });
+  const fresh = await getSession(sessionId);
 
   let xiaoman = null;
   if (tier.notify && distracted !== 'none') {
@@ -171,37 +171,37 @@ export function tickSession({ sessionId, minutes = 1, metrics, distracted = 'non
   };
 }
 
-export function pauseSession(sessionId, resume = false) {
-  const s = getSession(sessionId);
+export async function pauseSession(sessionId, resume = false) {
+  const s = await getSession(sessionId);
   if (!s) return null;
   if (resume) {
-    run('UPDATE focus_sessions SET state = ? WHERE id = ?', 'running', sessionId);
+    await run('UPDATE focus_sessions SET state = ? WHERE id = ?', 'running', sessionId);
   } else {
-    run('UPDATE focus_sessions SET state = ?, pauses = pauses + 1 WHERE id = ?', 'paused', sessionId);
+    await run('UPDATE focus_sessions SET state = ?, pauses = pauses + 1 WHERE id = ?', 'paused', sessionId);
   }
   return getSession(sessionId);
 }
 
-export function endSession(sessionId, { completed = true } = {}) {
-  const s = getSession(sessionId);
+export async function endSession(sessionId, { completed = true } = {}) {
+  const s = await getSession(sessionId);
   if (!s) return null;
-  run('UPDATE focus_sessions SET state = ?, ended_at = ? WHERE id = ?', 'done', nowIso(), sessionId);
+  await run('UPDATE focus_sessions SET state = ?, ended_at = ? WHERE id = ?', 'done', nowIso(), sessionId);
   if (completed && s.task_id) {
-    run('UPDATE tasks SET status = ?, done_at = ? WHERE id = ?', 'done', nowIso(), s.task_id);
-    const task = get('SELECT title FROM tasks WHERE id = ?', s.task_id);
-    const familyId = get('SELECT family_id FROM users WHERE id = ?', s.child_id)?.family_id || null;
-    notify({
+    await run('UPDATE tasks SET status = ?, done_at = ? WHERE id = ?', 'done', nowIso(), s.task_id);
+    const task = await get('SELECT title FROM tasks WHERE id = ?', s.task_id);
+    const familyId = (await get('SELECT family_id FROM users WHERE id = ?', s.child_id))?.family_id || null;
+    await notify({
       familyId, childId: s.child_id, audience: 'parent', kind: 'task.completed',
       title: '一项作业完成了', body: `${task?.title || '一项任务'}已经完成。`,
       level: 'good', payload: { taskId: s.task_id }
     });
   }
-  const coin = issueForSession(getSession(sessionId), s.child_id, { completed, finalize: true });
-  return { session: getSession(sessionId), coin };
+  const coin = await issueForSession(await getSession(sessionId), s.child_id, { completed, finalize: true });
+  return { session: await getSession(sessionId), coin };
 }
 
-export function postureStats(childId, date = localDate()) {
-  const rows = all(
+export async function postureStats(childId, date = localDate()) {
+  const rows = await all(
     `SELECT p.* FROM posture_samples p JOIN focus_sessions f ON f.id = p.session_id
       WHERE p.child_id = ? AND f.date = ?`, childId, date
   );
@@ -214,8 +214,8 @@ export function postureStats(childId, date = localDate()) {
   return { rate: Math.round((pass / rows.length) * 100), samples: rows.length, byMetric };
 }
 
-export function focusCurve(childId, date = localDate()) {
-  const rows = all(
+export async function focusCurve(childId, date = localDate()) {
+  const rows = await all(
     `SELECT started_at AS ts, focused_minutes, planned_minutes, state FROM focus_sessions
       WHERE child_id = ? AND date = ? ORDER BY started_at ASC`, childId, date
   );

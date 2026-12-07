@@ -28,8 +28,8 @@ const TALK_TOPICS = [
   '你觉得今天的时间安排，哪一段最舒服？'
 ];
 
-export function tasksOf(childId, date = localDate()) {
-  return all('SELECT * FROM tasks WHERE child_id = ? AND date = ? ORDER BY order_index ASC', childId, date)
+export async function tasksOf(childId, date = localDate()) {
+  return (await all('SELECT * FROM tasks WHERE child_id = ? AND date = ? ORDER BY order_index ASC', childId, date))
     .map((t) => ({
       ...t,
       kp_ids: JSON.parse(t.kp_ids || '[]'),
@@ -37,24 +37,24 @@ export function tasksOf(childId, date = localDate()) {
     }));
 }
 
-export function dailyReport(childId, date = localDate()) {
-  const child = childOf(childId);
+export async function dailyReport(childId, date = localDate()) {
+  const child = await childOf(childId);
   const band = bandOfChild(child);
-  const tasks = tasksOf(childId, date);
+  const tasks = await tasksOf(childId, date);
   const done = tasks.filter((t) => t.status === 'done');
-  const studyMin = Math.round(Number(get(
+  const studyMin = Math.round(Number((await get(
     `SELECT COALESCE(SUM(focused_minutes),0) AS m FROM focus_sessions WHERE child_id = ? AND date = ?`,
     childId, date
-  )?.m || 0));
-  const yMin = Math.round(Number(get(
+  ))?.m || 0));
+  const yMin = Math.round(Number((await get(
     `SELECT COALESCE(SUM(focused_minutes),0) AS m FROM focus_sessions WHERE child_id = ? AND date = ?`,
     childId, shiftDate(date, -1)
-  )?.m || 0));
-  const posture = postureStats(childId, date);
-  const zones = zoneTotals(childId, date);
-  const weak = weakPoints(childId, 7);
+  ))?.m || 0));
+  const posture = await postureStats(childId, date);
+  const zones = await zoneTotals(childId, date);
+  const weak = await weakPoints(childId, 7);
   const topWeak = weak[0];
-  const errors = all(
+  const errors = await all(
     `SELECT e.*, k.name AS kp_name FROM error_records e LEFT JOIN knowledge_points k ON k.id = e.kp_id
       WHERE e.child_id = ? AND e.ts >= datetime('now','-7 days') ORDER BY e.ts DESC LIMIT 10`, childId
   );
@@ -80,7 +80,7 @@ export function dailyReport(childId, date = localDate()) {
   }
   sentences.push(`今晚可以问问${child.name}：${TALK_TOPICS[0]}`);
 
-  const pending = all(
+  const pending = await all(
     `SELECT o.*, t.title, t.subject FROM objections o JOIN tasks t ON t.id = o.task_id
       WHERE o.child_id = ? AND o.status = 'pending' ORDER BY o.created_at DESC`, childId
   );
@@ -92,59 +92,59 @@ export function dailyReport(childId, date = localDate()) {
     four,
     sentences,
     tasks,
-    timeline: timeline(childId, date),
+    timeline: await timeline(childId, date),
     zones,
     posture,
-    focusCurve: focusCurve(childId, date),
+    focusCurve: await focusCurve(childId, date),
     errors: errors.map((e) => ({
       id: e.id, kpName: e.kp_name, wrongStep: e.wrong_step, ts: e.ts,
       redoDone: Number(e.redo_done) === 1, redoCorrect: Number(e.redo_correct) === 1
     })),
     weakPoints: weak,
     pendingObjections: pending,
-    coins: rewardState(childId).coins,
+    coins: (await rewardState(childId)).coins,
     // 界面刻意不设“今日监控总时长”这种数字（4.7）
     disclaimer: '这里没有“监控总时长”。私人时间只保留一个色块，不可回看、不可追问。'
   };
 }
 
-export function weeklyReport(childId) {
-  const child = childOf(childId);
+export async function weeklyReport(childId) {
+  const child = await childOf(childId);
   const band = bandOfChild(child);
   const today = localDate();
   const from = shiftDate(today, -6);
 
-  const tasks = all('SELECT * FROM tasks WHERE child_id = ? AND date >= ? AND date <= ?', childId, from, today);
+  const tasks = await all('SELECT * FROM tasks WHERE child_id = ? AND date >= ? AND date <= ?', childId, from, today);
   const done = tasks.filter((t) => t.status === 'done');
   const selfDone = { value: tasks.length ? Math.round((done.length / tasks.length) * 100) : 0, basis: '孩子自己排的顺序' };
 
-  const sessions = all('SELECT * FROM focus_sessions WHERE child_id = ? AND date >= ?', childId, from);
+  const sessions = await all('SELECT * FROM focus_sessions WHERE child_id = ? AND date >= ?', childId, from);
   const focusMinutes = sessions.map((s) => Number(s.focused_minutes || 0)).sort((a, b) => a - b);
   const median = focusMinutes.length
     ? (focusMinutes.length % 2 ? focusMinutes[(focusMinutes.length - 1) / 2]
       : Math.round((focusMinutes[focusMinutes.length / 2 - 1] + focusMinutes[focusMinutes.length / 2]) / 2))
     : 0;
 
-  const posture = postureStats(childId, today);
-  const objections = all('SELECT * FROM objections WHERE child_id = ? AND date >= ?', childId, from);
+  const posture = await postureStats(childId, today);
+  const objections = await all('SELECT * FROM objections WHERE child_id = ? AND date >= ?', childId, from);
   const resolved = objections.filter((o) => o.status !== 'pending');
   const negoRate = resolved.length
     ? Math.round((resolved.filter((o) => o.status !== 'kept').length / resolved.length) * 100)
     : 0;
-  const initiative = Number(get(
+  const initiative = Number((await get(
     `SELECT COUNT(*) AS n FROM chat_messages WHERE child_id = ? AND role = 'child' AND substr(ts,1,10) >= ?`, childId, from
-  )?.n || 0);
-  const redoDone = Number(get(
+  ))?.n || 0);
+  const redoDone = Number((await get(
     `SELECT COUNT(*) AS n FROM error_records WHERE child_id = ? AND redo_done = 1`, childId
-  )?.n || 0);
-  const redoOk = Number(get(
+  ))?.n || 0);
+  const redoOk = Number((await get(
     `SELECT COUNT(*) AS n FROM error_records WHERE child_id = ? AND redo_correct = 1`, childId
-  )?.n || 0);
-  const zones = zoneTotals(childId, today);
-  const parentVisits = Number(get(
+  ))?.n || 0);
+  const zones = await zoneTotals(childId, today);
+  const parentVisits = Number((await get(
     `SELECT COUNT(DISTINCT substr(ts,1,10)) AS n FROM audit_logs WHERE role = 'parent' AND action = 'parent.view' AND substr(ts,1,10) >= ?`,
     from
-  )?.n || 0);
+  ))?.n || 0);
 
   const values = {
     posture_pass: { value: posture.rate, text: `${posture.rate}%` },

@@ -14,19 +14,19 @@ const LINK_OF = {
   'content.updated': { linkId: 'L11', event: 'content.sync' }
 };
 
-export function notify({
+export async function notify({
   familyId = null, childId = null, audience = 'parent', kind = 'info',
   title = '', body = '', level = 'info', payload = null, emit = true
 }) {
   const id = uid('nt_');
-  run(
+  await run(
     `INSERT INTO notifications (id, family_id, child_id, audience, kind, title, body, level, payload, read, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
     id, familyId, childId, audience, kind, title, body, level, payload ? JSON.stringify(payload) : null, nowIso()
   );
   const mapping = LINK_OF[kind];
   if (emit && mapping && childId) {
-    emitLink({
+    await emitLink({
       linkId: mapping.linkId,
       to: audience === 'parent' ? 'E3→E1' : 'E3→E0',
       event: mapping.event,
@@ -38,18 +38,18 @@ export function notify({
   return get('SELECT * FROM notifications WHERE id = ?', id);
 }
 
-export function notificationsOf(audience, childIds, limit = 30) {
+export async function notificationsOf(audience, childIds, limit = 30) {
   if (!childIds.length) return [];
   const marks = childIds.map(() => '?').join(',');
-  return all(
+  return (await all(
     `SELECT * FROM notifications WHERE audience = ? AND child_id IN (${marks})
       ORDER BY created_at DESC LIMIT ?`, audience, ...childIds, Math.min(Number(limit) || 30, 100)
-  ).map((n) => ({ ...n, payload: n.payload ? JSON.parse(n.payload) : null }));
+  )).map((n) => ({ ...n, payload: n.payload ? JSON.parse(n.payload) : null }));
 }
 
-export function markNotificationRead(id, audience) {
-  const row = get('SELECT * FROM notifications WHERE id = ? AND audience = ?', id, audience);
+export async function markNotificationRead(id, audience) {
+  const row = await get('SELECT * FROM notifications WHERE id = ? AND audience = ?', id, audience);
   if (!row) return null;
-  run('UPDATE notifications SET read = 1 WHERE id = ?', row.id);
+  await run('UPDATE notifications SET read = 1 WHERE id = ?', row.id);
   return get('SELECT * FROM notifications WHERE id = ?', row.id);
 }

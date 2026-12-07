@@ -42,7 +42,7 @@ function guessSubject(text, title) {
 }
 
 /** 一条片段 → 一张任务卡 */
-function parseFragment(fragment, band, index) {
+async function parseFragment(fragment, band, index) {
   const raw = fragment.trim();
   if (!raw) return null;
   let subject = guessSubject(raw, raw);
@@ -83,10 +83,10 @@ function parseFragment(fragment, band, index) {
   if (segments) minutes = Math.min(minutes, band.taskMaxMinutes * segments.length);
 
   const kp = rule
-    ? get('SELECT * FROM knowledge_points WHERE id = ?', rule.kp)
+    ? await get('SELECT * FROM knowledge_points WHERE id = ?', rule.kp)
     : null;
   // 学科兜底的知识点
-  const fallbackKp = get('SELECT * FROM knowledge_points WHERE subject = ? ORDER BY grade ASC LIMIT 1', subject);
+  const fallbackKp = await get('SELECT * FROM knowledge_points WHERE subject = ? ORDER BY grade ASC LIMIT 1', subject);
 
   const confidence = rule && subject !== '综合' ? 0.92 : rule ? 0.78 : 0.55;
   return {
@@ -106,14 +106,14 @@ function parseFragment(fragment, band, index) {
   };
 }
 
-export function parseHomework(text, { childId, source = 'parent_text' } = {}) {
-  const child = childId ? get('SELECT * FROM users WHERE id = ?', childId) : null;
+export async function parseHomework(text, { childId, source = 'parent_text' } = {}) {
+  const child = childId ? await get('SELECT * FROM users WHERE id = ?', childId) : null;
   const band = child ? bandOf(child.grade) : bandOf(3);
   const fragments = String(text || '')
     .split(/[，,、；;。\n]+/)
     .map((s) => s.trim())
     .filter(Boolean);
-  const tasks = fragments.map((f, i) => parseFragment(f, band, i)).filter(Boolean);
+  const tasks = (await Promise.all(fragments.map((f, i) => parseFragment(f, band, i)))).filter(Boolean);
   const total = tasks.reduce((a, t) => a + t.estMinutes, 0);
   return {
     source,

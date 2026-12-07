@@ -38,11 +38,11 @@ const SCENARIOS = [
   }
 ];
 
-function currentStates() {
-  const child = get("SELECT id, name FROM users WHERE role = 'child' ORDER BY id LIMIT 1");
-  const zone = child ? getState(child.id) : null;
-  const device = get('SELECT id, active_state, status, firmware, app_version FROM devices ORDER BY id LIMIT 1');
-  const objection = get('SELECT id, status FROM objections ORDER BY created_at DESC LIMIT 1');
+async function currentStates() {
+  const child = await get("SELECT id, name FROM users WHERE role = 'child' ORDER BY id LIMIT 1");
+  const zone = child ? await getState(child.id) : null;
+  const device = await get('SELECT id, active_state, status, firmware, app_version FROM devices ORDER BY id LIMIT 1');
+  const objection = await get('SELECT id, status FROM objections ORDER BY created_at DESC LIMIT 1');
   return {
     zone: zone ? { zone: zone.zone, mode: zone.mode, care: zone.care, graceSeconds: zone.graceSeconds, gates: zone.gates } : null,
     device: device ? {
@@ -73,15 +73,15 @@ export function registerSpec(router) {
     }
   }));
 
-  router.get('/api/spec/links', (ctx) => ({
+  router.get('/api/spec/links', async (ctx) => ({
     links: LINKS,
-    events: linkEvents(ctx.query.limit || 40),
+    events: await linkEvents(ctx.query.limit || 40),
     note: '所有链路只承载 L1/L2；L0 在 E0 内降维后立即释放'
   }));
 
-  router.post('/api/spec/links/emit', (ctx) => {
+  router.post('/api/spec/links/emit', async (ctx) => {
     const b = ctx.body || {};
-    const key = emitLink({
+    const key = await emitLink({
       linkId: b.linkId,
       from: b.from,
       to: b.to,
@@ -93,21 +93,24 @@ export function registerSpec(router) {
     return { ok: true, idempotencyKey: key };
   });
 
-  router.get('/api/spec/state-machines', () => ({
+  router.get('/api/spec/state-machines', async () => ({
     machines: STATE_MACHINES,
-    current: currentStates()
+    current: await currentStates()
   }));
 
-  router.get('/api/spec/data-levels', () => ({
-    levels: dataLevelOverview(),
+  router.get('/api/spec/data-levels', async () => ({
+    levels: await dataLevelOverview(),
     rule: 'L0 永不出设备；私人区不落盘不上传；E2 只见 L2'
   }));
 
-  router.get('/api/spec/redlines', () => ({
-    redlines: redlineSelfCheck(),
-    passed: redlineSelfCheck().filter((r) => r.ok).length,
-    total: REDLINES.length
-  }));
+  router.get('/api/spec/redlines', async () => {
+    const redlines = await redlineSelfCheck();
+    return {
+      redlines,
+      passed: redlines.filter((r) => r.ok).length,
+      total: REDLINES.length
+    };
+  });
 
   router.post('/api/spec/redlines/check', (ctx) => {
     const band = BANDS[ctx.body?.band] || BANDS.mid;

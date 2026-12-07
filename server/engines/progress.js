@@ -9,12 +9,12 @@ import { localDate, nowIso } from '../lib/http.js';
 
 const statusLabel = (status) => ({ todo: '还没开始', doing: '正在做', done: '做完了' }[status] || '还没开始');
 
-export function homeworkProgress(childId, date = localDate()) {
-  const tasks = all(
+export async function homeworkProgress(childId, date = localDate()) {
+  const tasks = await all(
     `SELECT id, title, subject, status, est_minutes, done_at, created_at
        FROM tasks WHERE child_id = ? AND date = ? ORDER BY order_index ASC`, childId, date
   );
-  const sessions = all(
+  const sessions = await all(
     `SELECT id, task_id, started_at, ended_at, focused_minutes, state
        FROM focus_sessions WHERE child_id = ? AND date = ?`, childId, date
   );

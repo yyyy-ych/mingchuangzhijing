@@ -12,28 +12,28 @@ const LEVEL_LABEL = {
   3: '第三级 · 只拆卡住的那一步'
 };
 
-export function kpOf(task) {
+export async function kpOf(task) {
   const ids = JSON.parse(task.kp_ids || '[]');
   if (!ids.length) return null;
-  return get('SELECT * FROM knowledge_points WHERE id = ?', ids[0]) || null;
+  return await get('SELECT * FROM knowledge_points WHERE id = ?', ids[0]) || null;
 }
 
-export function questionOf(task) {
-  const kp = kpOf(task);
+export async function questionOf(task) {
+  const kp = await kpOf(task);
   if (!kp) return null;
-  return get('SELECT * FROM questions WHERE kp_id = ? AND kind = ? LIMIT 1', kp.id, 'original')
-    || get('SELECT * FROM questions WHERE kp_id = ? LIMIT 1', kp.id);
+  return await get('SELECT * FROM questions WHERE kp_id = ? AND kind = ? LIMIT 1', kp.id, 'original')
+    || await get('SELECT * FROM questions WHERE kp_id = ? LIMIT 1', kp.id);
 }
 
-function variantOf(question) {
+async function variantOf(question) {
   if (!question) return null;
-  return get('SELECT * FROM questions WHERE kp_id = ? AND kind = ? AND id != ? LIMIT 1', question.kp_id, 'variant', question.id)
-    || get('SELECT * FROM questions WHERE kp_id = ? AND id != ? LIMIT 1', question.kp_id, question.id);
+  return await get('SELECT * FROM questions WHERE kp_id = ? AND kind = ? AND id != ? LIMIT 1', question.kp_id, 'variant', question.id)
+    || await get('SELECT * FROM questions WHERE kp_id = ? AND id != ? LIMIT 1', question.kp_id, question.id);
 }
 
-export function makeHint(task, level, band) {
-  const kp = kpOf(task);
-  const question = questionOf(task);
+export async function makeHint(task, level, band) {
+  const kp = await kpOf(task);
+  const question = await questionOf(task);
   if (!kp) {
     return {
       level,
@@ -56,7 +56,7 @@ export function makeHint(task, level, band) {
   }
 
   if (level === 2) {
-    const variant = variantOf(question);
+    const variant = await variantOf(question);
     return {
       level: 2,
       title: LEVEL_LABEL[2],
@@ -85,8 +85,8 @@ export function makeHint(task, level, band) {
 }
 
 /** 孩子点“我就要看答案” */
-export function answerRequest(task, timesAsked, band) {
-  const question = questionOf(task);
+export async function answerRequest(task, timesAsked, band) {
+  const question = await questionOf(task);
   if (timesAsked < 1) {
     const line = build('ask_answer_1', {}, band);
     return {
@@ -116,8 +116,8 @@ export function answerRequest(task, timesAsked, band) {
 }
 
 /** 错题挂到知识点树，给家长的是结论，给孩子的是另一套话 */
-export function weakPoints(childId, days = 7) {
-  const rows = all(
+export async function weakPoints(childId, days = 7) {
+  const rows = await all(
     `SELECT e.kp_id, k.name, k.subject, COUNT(*) AS wrong_count,
             SUM(CASE WHEN e.redo_done = 1 THEN 1 ELSE 0 END) AS redo_done,
             SUM(CASE WHEN e.redo_correct = 1 THEN 1 ELSE 0 END) AS redo_correct

@@ -9,15 +9,15 @@ const HISTORY_TABLES = [
 
 const REPORT_TABLES = ['daily_reports', 'weekly_reports'];
 
-export function wipeChildHistory(childId) {
+export async function wipeChildHistory(childId) {
   const counts = {};
   for (const table of HISTORY_TABLES) {
-    counts[table] = Number(get(`SELECT COUNT(*) AS n FROM ${table} WHERE child_id = ?`, childId)?.n || 0);
-    run(`DELETE FROM ${table} WHERE child_id = ?`, childId);
+    counts[table] = Number((await get(`SELECT COUNT(*) AS n FROM ${table} WHERE child_id = ?`, childId))?.n || 0);
+    await run(`DELETE FROM ${table} WHERE child_id = ?`, childId);
   }
   for (const table of REPORT_TABLES) {
-    counts[table] = Number(get(`SELECT COUNT(*) AS n FROM ${table} WHERE child_id = ?`, childId)?.n || 0);
-    run(`DELETE FROM ${table} WHERE child_id = ?`, childId);
+    counts[table] = Number((await get(`SELECT COUNT(*) AS n FROM ${table} WHERE child_id = ?`, childId))?.n || 0);
+    await run(`DELETE FROM ${table} WHERE child_id = ?`, childId);
   }
   return counts;
 }

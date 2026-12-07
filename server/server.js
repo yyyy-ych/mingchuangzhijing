@@ -49,7 +49,7 @@ const server = createServer(async (req, res) => {
       }
       const ctx = {
         req, res, query, body, params: match.params,
-        user: authenticate(req)
+        user: await authenticate(req)
       };
       const out = await match.handler(ctx);
       sendJson(res, 200, out === undefined ? { ok: true } : out);
@@ -69,9 +69,9 @@ router.get('/api/meta/routes', () => ({
 
 initLiveReload(server);
 
-server.listen(PORT, '127.0.0.1', () => {
-  getDb();
-  ensureDailyRewards();
+server.listen(PORT, '127.0.0.1', async () => {
+  await getDb();
+  await ensureDailyRewards();
   startSimulator();
   const line = '─'.repeat(58);
   console.log(`\n\x1b[34m${line}\x1b[0m`);

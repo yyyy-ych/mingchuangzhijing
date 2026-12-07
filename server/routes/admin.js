@@ -19,7 +19,7 @@ const CONTENT_GUIDE = [
   { title: '答案白名单', body: '白名单内的答案可直接核对；超纲问题统一转家长。' }
 ];
 
-const audit = (user, action, target, detail, allowed = 1) => run(
+const audit = async (user, action, target, detail, allowed = 1) => run(
   `INSERT INTO audit_logs (id, actor_id, actor_name, role, action, target, allowed, detail, ip, ts)
    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   uid('au_'), user.id, user.name, user.role, action, target, allowed, detail, '127.0.0.1', new Date().toISOString()
@@ -36,37 +36,41 @@ const kindLabel = (kind) => (kind ? (ROOM_KINDS[kind]?.[0] || kind) : '学习终
 const kindIcon = (kind) => (kind ? (ROOM_KINDS[kind]?.[1] || '▣') : '▣');
 
 /** 编号助手：删除设备后重排，保证 台灯1/台灯2… 学习终端1/2… 连续。 */
-function renumberRoomDevices(familyId, kind) {
+async function renumberRoomDevices(familyId, kind) {
   const label = ROOM_KINDS[kind]?.[0] || kind;
-  all('SELECT id FROM room_devices WHERE family_id = ? AND kind = ? ORDER BY rowid', familyId, kind)
-    .forEach((r, i) => run('UPDATE room_devices SET name = ? WHERE id = ?', `${label}${i + 1}`, r.id));
+  const rows = await all('SELECT id FROM room_devices WHERE family_id = ? AND kind = ? ORDER BY rowid', familyId, kind);
+  for (let i = 0; i < rows.length; i++) {
+    await run('UPDATE room_devices SET name = ? WHERE id = ?', `${label}${i + 1}`, rows[i].id);
+  }
 }
-function renumberTerminals(familyId) {
+async function renumberTerminals(familyId) {
   if (!familyId) return;
-  all('SELECT id FROM devices WHERE family_id = ? ORDER BY rowid', familyId)
-    .forEach((d, i) => run('UPDATE devices SET model = ? WHERE id = ?', `学习终端${i + 1}`, d.id));
+  const rows = await all('SELECT id FROM devices WHERE family_id = ? ORDER BY rowid', familyId);
+  for (let i = 0; i < rows.length; i++) {
+    await run('UPDATE devices SET model = ? WHERE id = ?', `学习终端${i + 1}`, rows[i].id);
+  }
 }
 
 /** 告警归属家庭：按 device_id 反查终端或房间部件所属家庭，返回 id 与名字。 */
-function alertFamilyInfo(a) {
+async function alertFamilyInfo(a) {
   const famId = a.kind
-    ? get('SELECT family_id FROM room_devices WHERE id = ?', a.device_id)?.family_id
-    : get('SELECT family_id FROM devices WHERE id = ?', a.device_id)?.family_id;
-  return { familyId: famId || null, family: famId ? (get('SELECT name FROM families WHERE id = ?', famId)?.name || '—') : '—' };
+    ? (await get('SELECT family_id FROM room_devices WHERE id = ?', a.device_id))?.family_id
+    : (await get('SELECT family_id FROM devices WHERE id = ?', a.device_id))?.family_id;
+  return { familyId: famId || null, family: famId ? ((await get('SELECT name FROM families WHERE id = ?', famId))?.name || '—') : '—' };
 }
 
 /** 统一资产：学习终端 + 房间部件，均带 category / kind，供设备运营三页共用。 */
-function allAssets() {
-  const kidsById = Object.fromEntries(all("SELECT id, name FROM users WHERE role = 'child'").map((k) => [k.id, k.name]));
-  const terminals = all('SELECT * FROM devices').map((d) => ({
+async function allAssets() {
+  const kidsById = Object.fromEntries((await all("SELECT id, name FROM users WHERE role = 'child'")).map((k) => [k.id, k.name]));
+  const terminals = await Promise.all((await all('SELECT * FROM devices')).map(async (d) => ({
     id: d.id, category: 'terminal', kind: null, icon: '▣',
     name: d.model || '明窗 X1', sn: maskSn(d.sn), model: d.model,
     status: d.status, activeState: d.active_state, firmware: d.firmware,
     lastSeen: d.last_seen, familyId: d.family_id, boundChildId: d.bound_child_id,
-    family: get('SELECT name FROM families WHERE id = ?', d.family_id)?.name || '—',
+    family: (await get('SELECT name FROM families WHERE id = ?', d.family_id))?.name || '—',
     childName: kidsById[d.bound_child_id] || '—'
-  }));
-  const rooms = all('SELECT * FROM room_devices').map((r) => {
+  })));
+  const rooms = await Promise.all((await all('SELECT * FROM room_devices')).map(async (r) => {
     let ids = [];
     try { ids = JSON.parse(r.child_ids || '[]'); } catch { ids = []; }
     if (!ids.length && r.child_id) ids = [r.child_id];
@@ -75,17 +79,17 @@ function allAssets() {
       name: r.name, sn: null, model: null,
       status: r.is_on ? 'on' : 'off', activeState: r.active_state || 'active', firmware: null,
       lastSeen: r.updated_at, familyId: r.family_id, boundChildId: ids[0] || null,
-      family: get('SELECT name FROM families WHERE id = ?', r.family_id)?.name || '—',
+      family: (await get('SELECT name FROM families WHERE id = ?', r.family_id))?.name || '—',
       childName: ids.map((id) => kidsById[id]).filter(Boolean).join('、') || '—'
     };
-  });
+  }));
   return { assets: [...terminals, ...rooms] };
 }
 
-function familySnapshot() {
-  const families = all('SELECT * FROM families ORDER BY created_at ASC');
-  const users = all("SELECT id, family_id, name, role, grade, username, avatar, phone, created_at FROM users WHERE role IN ('child','parent') ORDER BY role DESC, grade ASC");
-  const links = all('SELECT * FROM parent_child_links ORDER BY created_at ASC');
+async function familySnapshot() {
+  const families = await all('SELECT * FROM families ORDER BY created_at ASC');
+  const users = await all("SELECT id, family_id, name, role, grade, username, avatar, phone, created_at FROM users WHERE role IN ('child','parent') ORDER BY role DESC, grade ASC");
+  const links = await all('SELECT * FROM parent_child_links ORDER BY created_at ASC');
   return families.map((f) => ({
     ...f,
     children: users.filter((u) => u.family_id === f.id && u.role === 'child'),
@@ -96,37 +100,37 @@ function familySnapshot() {
 
 export function registerAdmin(router) {
   /* ------------------------------ 家庭与账号管理 ------------------------------ */
-  router.get('/api/admin/families', (ctx) => {
-    requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
-    return { families: familySnapshot() };
+  router.get('/api/admin/families', async (ctx) => {
+    await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    return { families: await familySnapshot() };
   });
 
-  router.post('/api/admin/families', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
+  router.post('/api/admin/families', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
     const name = String(ctx.body.name || '').trim();
     if (!name) throw badRequest('给家庭起个名字');
     const code = String(ctx.body.code || '').trim() || `MC-${Math.floor(2000 + Math.random() * 7999)}`;
-    if (get('SELECT id FROM families WHERE code = ?', code)) throw badRequest('这个家庭编号已经用过');
+    if (await get('SELECT id FROM families WHERE code = ?', code)) throw badRequest('这个家庭编号已经用过');
     const id = uid('fam_');
-    run('INSERT INTO families (id, name, code, city, created_at) VALUES (?, ?, ?, ?, ?)',
+    await run('INSERT INTO families (id, name, code, city, created_at) VALUES (?, ?, ?, ?, ?)',
       id, name, code, String(ctx.body.city || '').trim() || null, new Date().toISOString());
-    audit(user, 'family.create', id, `${name} / ${code}`);
-    return { ok: true, family: get('SELECT * FROM families WHERE id = ?', id) };
+    await audit(user, 'family.create', id, `${name} / ${code}`);
+    return { ok: true, family: await get('SELECT * FROM families WHERE id = ?', id) };
   });
 
-  router.post('/api/admin/accounts', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
+  router.post('/api/admin/accounts', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
     const role = ['child', 'parent', 'admin'].includes(ctx.body.role) ? ctx.body.role : null;
     const familyId = role === 'admin' ? null : String(ctx.body.familyId || '');
     const name = String(ctx.body.name || '').trim();
     const username = String(ctx.body.username || '').trim();
     const pin = String(ctx.body.pin || '').trim();
-    if (role !== 'admin' && !get('SELECT id FROM families WHERE id = ?', familyId)) throw notFound('没有这个家庭');
+    if (role !== 'admin' && !(await get('SELECT id FROM families WHERE id = ?', familyId))) throw notFound('没有这个家庭');
     if (!role) throw badRequest('只能建孩子、家长或管理员账号');
     if (!name || !username || !/^.{4,20}$/.test(pin) || /\s/.test(pin)) throw badRequest('姓名、账号都要填，密码要 4-20 位且不含空格');
-    if (get('SELECT id FROM users WHERE username = ?', username)) throw badRequest('这个账号名已经用过');
+    if (await get('SELECT id FROM users WHERE username = ?', username)) throw badRequest('这个账号名已经用过');
     const id = uid(role === 'child' ? 'u_child_' : 'u_parent_');
-    run(
+    await run(
       `INSERT INTO users (id, family_id, name, role, grade, username, pin, avatar, phone, role_scope, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id, familyId, name, role, role === 'child' ? Number(ctx.body.grade) || 1 : null,
@@ -134,59 +138,59 @@ export function registerAdmin(router) {
       role === 'admin' ? (ctx.body.roleScope === 'support' ? 'support' : 'admin') : null,
       new Date().toISOString()
     );
-    audit(user, 'account.create', id, `${familyId} / ${role} / ${username}`);
-    return { ok: true, account: get('SELECT id, family_id, name, role, grade, username, avatar FROM users WHERE id = ?', id) };
+    await audit(user, 'account.create', id, `${familyId} / ${role} / ${username}`);
+    return { ok: true, account: await get('SELECT id, family_id, name, role, grade, username, avatar FROM users WHERE id = ?', id) };
   });
 
-  router.post('/api/admin/accounts/:id/pin', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
-    const account = get('SELECT * FROM users WHERE id = ? AND role IN (?, ?)', ctx.params.id, 'child', 'parent');
+  router.post('/api/admin/accounts/:id/pin', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    const account = await get('SELECT * FROM users WHERE id = ? AND role IN (?, ?)', ctx.params.id, 'child', 'parent');
     if (!account) throw notFound('没有这个账号');
     const pin = String(ctx.body.pin || '').trim();
     if (!/^.{4,20}$/.test(pin) || /\s/.test(pin)) throw badRequest('密码要 4-20 位且不含空格');
-    run('UPDATE users SET pin = ? WHERE id = ?', hashPin(pin), account.id);
-    audit(user, 'account.pin.reset', account.id, `${account.username} 重置密码`);
+    await run('UPDATE users SET pin = ? WHERE id = ?', hashPin(pin), account.id);
+    await audit(user, 'account.pin.reset', account.id, `${account.username} 重置密码`);
     return { ok: true };
   });
 
-  router.post('/api/admin/parent-child/link', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
+  router.post('/api/admin/parent-child/link', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
     const parentId = String(ctx.body.parentId || '');
     const childId = String(ctx.body.childId || '');
-    const parent = get("SELECT * FROM users WHERE id = ? AND role = 'parent'", parentId);
-    const child = get("SELECT * FROM users WHERE id = ? AND role = 'child'", childId);
+    const parent = await get("SELECT * FROM users WHERE id = ? AND role = 'parent'", parentId);
+    const child = await get("SELECT * FROM users WHERE id = ? AND role = 'child'", childId);
     if (!parent || !child) throw notFound('家长或孩子账号不存在');
     if (parent.family_id !== child.family_id) throw badRequest('家长和孩子必须在同一个家庭');
-    run(
+    await run(
       `INSERT OR IGNORE INTO parent_child_links (id, family_id, parent_id, child_id, relation, is_primary, created_at)
        VALUES (?, ?, ?, ?, ?, 0, ?)`,
       uid('pcl_'), parent.family_id, parent.id, child.id, String(ctx.body.relation || '家长').slice(0, 20), new Date().toISOString()
     );
-    run(
+    await run(
       `INSERT OR IGNORE INTO consents (id, family_id, child_id, guardian_id, kind, version, agreed_at, channel)
        VALUES (?, ?, ?, ?, 'minor_data_separate_consent', 'v2026-11', ?, '管理端·家庭关系绑定')`,
       uid('consent_'), parent.family_id, child.id, parent.id, new Date().toISOString()
     );
-    audit(user, 'family.link', child.id, `${parent.name} → ${child.name}`);
-    return { ok: true, families: familySnapshot() };
+    await audit(user, 'family.link', child.id, `${parent.name} → ${child.name}`);
+    return { ok: true, families: await familySnapshot() };
   });
 
-  router.post('/api/admin/parent-child/unlink', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
+  router.post('/api/admin/parent-child/unlink', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
     const parentId = String(ctx.body.parentId || '');
     const childId = String(ctx.body.childId || '');
-    const link = get('SELECT * FROM parent_child_links WHERE parent_id = ? AND child_id = ?', parentId, childId);
+    const link = await get('SELECT * FROM parent_child_links WHERE parent_id = ? AND child_id = ?', parentId, childId);
     if (!link) throw notFound('没有这条关联');
-    run('DELETE FROM parent_child_links WHERE id = ?', link.id);
-    audit(user, 'family.unlink', childId, `解除 ${parentId} 的管理关系`);
-    return { ok: true, families: familySnapshot() };
+    await run('DELETE FROM parent_child_links WHERE id = ?', link.id);
+    await audit(user, 'family.unlink', childId, `解除 ${parentId} 的管理关系`);
+    return { ok: true, families: await familySnapshot() };
   });
 
 
   /** 统一资产列表：学习终端 + 房间部件，支持按类别过滤。 */
-  router.get('/api/admin/assets', (ctx) => {
-    requireRole(ctx, 'admin'); requireScope(ctx, 'admin', 'support');
-    const { assets } = allAssets();
+  router.get('/api/admin/assets', async (ctx) => {
+    await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin', 'support');
+    const { assets } = await allAssets();
     const category = String(ctx.query.category || '');
     const kind = String(ctx.query.kind || '');
     const filtered = category === 'terminal' ? assets.filter((a) => a.category === 'terminal')
@@ -196,40 +200,41 @@ export function registerAdmin(router) {
     return { assets: filtered, categories: [{ key: 'terminal', label: '学习终端' }, ...Object.entries(ROOM_KINDS).map(([key, [label]]) => ({ key, label }))] };
   });
 
-  router.get('/api/admin/dashboard', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
-    audit(user, 'admin.view.dashboard', 'platform', '打开数据驾驶舱');
+  router.get('/api/admin/dashboard', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    await audit(user, 'admin.view.dashboard', 'platform', '打开数据驾驶舱');
     const date = localDate();
-    const devices = all('SELECT * FROM devices');
+    const devices = await all('SELECT * FROM devices');
     const online = devices.filter((d) => d.status === 'online').length;
     const active = devices.filter((d) => d.active_state === 'active').length;
     const pending = devices.filter((d) => d.active_state === 'pending').length;
-    const alerts = all('SELECT * FROM alerts WHERE ack = 0 ORDER BY ts DESC').map((a) => ({ ...a, ...alertFamilyInfo(a) }));
-    const tickets = all('SELECT * FROM tickets ORDER BY created_at DESC');
-    const sessions = all('SELECT focused_minutes FROM focus_sessions');
+    const alertRows = await all('SELECT * FROM alerts WHERE ack = 0 ORDER BY ts DESC');
+    const alerts = await Promise.all(alertRows.map(async (a) => ({ ...a, ...(await alertFamilyInfo(a)) })));
+    const tickets = await all('SELECT * FROM tickets ORDER BY created_at DESC');
+    const sessions = await all('SELECT focused_minutes FROM focus_sessions');
     const avgFocus = sessions.length
       ? Math.round(sessions.reduce((a, s) => a + Number(s.focused_minutes || 0), 0) / sessions.length * 10) / 10
       : 0;
-    const decisions = all("SELECT decision, zone FROM signal_log ORDER BY ts DESC LIMIT 200");
+    const decisions = await all("SELECT decision, zone FROM signal_log ORDER BY ts DESC LIMIT 200");
     const studyShare = decisions.length ? decisions.filter((d) => d.zone === 'study').length / decisions.length : 0;
-    const postureRows = all('SELECT eye_cm, chest_cm, head_deg, shoulder_deg, feet, back_deg, lux FROM posture_samples');
+    const postureRows = await all('SELECT eye_cm, chest_cm, head_deg, shoulder_deg, feet, back_deg, lux FROM posture_samples');
     const posturePass = postureRows.length
       ? Math.round(postureRows.filter((r) => judgePosture(r).pass).length / postureRows.length * 100)
       : 0;
     const weekAgo = new Date(Date.now() - 7 * 86400e3).toISOString();
     const structured = {
-      dailyActiveChildren: Number(get('SELECT COUNT(DISTINCT child_id) AS n FROM focus_sessions WHERE date = ?', date)?.n || 0),
-      activeFamilies: Number(get('SELECT COUNT(DISTINCT family_id) AS n FROM tasks WHERE date = ?', date)?.n || 0),
-      parentWeeklyActive: Number(get("SELECT COUNT(DISTINCT actor_id) AS n FROM audit_logs WHERE role = 'parent' AND ts >= ?", weekAgo)?.n || 0),
-      focusMinutesToday: Number(get('SELECT COALESCE(SUM(focused_minutes),0) AS n FROM focus_sessions WHERE date = ?', date)?.n || 0),
+      dailyActiveChildren: Number((await get('SELECT COUNT(DISTINCT child_id) AS n FROM focus_sessions WHERE date = ?', date))?.n || 0),
+      activeFamilies: Number((await get('SELECT COUNT(DISTINCT family_id) AS n FROM tasks WHERE date = ?', date))?.n || 0),
+      parentWeeklyActive: Number((await get("SELECT COUNT(DISTINCT actor_id) AS n FROM audit_logs WHERE role = 'parent' AND ts >= ?", weekAgo))?.n || 0),
+      focusMinutesToday: Number((await get('SELECT COALESCE(SUM(focused_minutes),0) AS n FROM focus_sessions WHERE date = ?', date))?.n || 0),
       posturePassRate: posturePass
     };
 
     return {
       // 脱敏看板：只有设备与结构化指标，没有家庭内容
       overview: {
-        families: Number(get('SELECT COUNT(*) AS n FROM families')?.n || 0),
-        children: Number(get('SELECT COUNT(*) AS n FROM users WHERE role = ?', 'child')?.n || 0),
+        families: Number((await get('SELECT COUNT(*) AS n FROM families'))?.n || 0),
+        children: Number((await get('SELECT COUNT(*) AS n FROM users WHERE role = ?', 'child'))?.n || 0),
         devices: devices.length,
         online,
         onlineRate: devices.length ? Math.round((online / devices.length) * 100) : 0,
@@ -247,15 +252,15 @@ export function registerAdmin(router) {
         { key: 'daily_active', name: '今日活跃孩子', value: `${structured.dailyActiveChildren} 人`, target: '只看结构化投入，不排行' },
         { key: 'parent_wau', name: '家长周活', value: `${structured.parentWeeklyActive} 人`, target: '不低于百分之七十' },
         { key: 'focus_today', name: '今日专注时长', value: `${structured.focusMinutesToday} 分钟`, target: '聚合值，不露出家庭明细' },
-        { key: 'privacy_key', name: '隐私键使用次数', value: `${Number(get('SELECT COUNT(*) AS n FROM privacy_events')?.n || 0)} 次`, target: '当正向指标看，越多说明越信任' }
+        { key: 'privacy_key', name: '隐私键使用次数', value: `${Number((await get('SELECT COUNT(*) AS n FROM privacy_events'))?.n || 0)} 次`, target: '当正向指标看，越多说明越信任' }
       ],
       metrics: METRICS,
-      devices: devices.map((d) => ({
+      devices: await Promise.all(devices.map(async (d) => ({
         id: d.id, sn: maskSn(d.sn), model: d.model, status: d.status, activeState: d.active_state,
         firmware: d.firmware, lastSeen: d.last_seen, activationCode: d.activation_code, note: d.note,
         familyId: d.family_id, boundChildId: d.bound_child_id,
-        family: get('SELECT name FROM families WHERE id = ?', d.family_id)?.name || '—'
-      })),
+        family: (await get('SELECT name FROM families WHERE id = ?', d.family_id))?.name || '—'
+      }))),
       alerts,
       tickets,
       boundary: {
@@ -266,245 +271,246 @@ export function registerAdmin(router) {
     };
   });
 
-  router.get('/api/admin/devices', (ctx) => {
-    requireRole(ctx, 'admin'); requireScope(ctx, 'admin', 'support');
+  router.get('/api/admin/devices', async (ctx) => {
+    await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin', 'support');
     const state = ctx.query.state;
-    const rows = state ? all('SELECT * FROM devices WHERE active_state = ?', state) : all('SELECT * FROM devices');
+    const rows = state ? await all('SELECT * FROM devices WHERE active_state = ?', state) : await all('SELECT * FROM devices');
     return {
-      devices: rows.map((d) => ({
+      devices: await Promise.all(rows.map(async (d) => ({
         ...d,
         sn: maskSn(d.sn),
-        family: get('SELECT name FROM families WHERE id = ?', d.family_id)?.name || '—'
-      }))
+        family: (await get('SELECT name FROM families WHERE id = ?', d.family_id))?.name || '—'
+      })))
     };
   });
 
   /* 设备告警仅由家长端反馈产生，不再做任何自动检测生成。 */
 
-  router.post('/api/admin/devices/:id/review', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
-    const device = get('SELECT * FROM devices WHERE id = ?', ctx.params.id);
+  router.post('/api/admin/devices/:id/review', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    const device = await get('SELECT * FROM devices WHERE id = ?', ctx.params.id);
     if (!device) throw notFound('没有这台设备');
     const action = ctx.body.action;
     if (!['approve', 'reject'].includes(action)) throw badRequest('只能通过或驳回');
     const next = action === 'approve' ? 'active' : 'rejected';
-    run('UPDATE devices SET active_state = ?, note = ? WHERE id = ?', next, ctx.body.note || device.note, device.id);
+    await run('UPDATE devices SET active_state = ?, note = ? WHERE id = ?', next, ctx.body.note || device.note, device.id);
     if (action === 'approve') {
-      run("UPDATE alerts SET ack = 1 WHERE device_id = ? AND code = 'ACTIVATION_PENDING'", device.id);
+      await run("UPDATE alerts SET ack = 1 WHERE device_id = ? AND code = 'ACTIVATION_PENDING'", device.id);
     }
-    audit(user, `device.activate.${action}`, device.id, ctx.body.note || '激活审核');
-    return { ok: true, device: get('SELECT * FROM devices WHERE id = ?', device.id) };
+    await audit(user, `device.activate.${action}`, device.id, ctx.body.note || '激活审核');
+    return { ok: true, device: await get('SELECT * FROM devices WHERE id = ?', device.id) };
   });
 
-  router.get('/api/admin/alerts', (ctx) => {
-    requireRole(ctx, 'admin'); requireScope(ctx, 'admin', 'support');
+  router.get('/api/admin/alerts', async (ctx) => {
+    await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin', 'support');
     return {
-      alerts: all('SELECT * FROM alerts ORDER BY ts DESC').map((a) => ({ ...a, ...alertFamilyInfo(a) }))
+      alerts: await Promise.all((await all('SELECT * FROM alerts ORDER BY ts DESC')).map(async (a) => ({ ...a, ...(await alertFamilyInfo(a)) })))
     };
   });
 
   /** 维修人员名单：管理端派发工单时下拉选择。 */
-  router.get('/api/admin/staff', (ctx) => {
-    requireRole(ctx, 'admin'); requireScope(ctx, 'admin', 'support');
+  router.get('/api/admin/staff', async (ctx) => {
+    await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin', 'support');
     return {
-      staff: all("SELECT id, name, username FROM users WHERE role = 'admin' AND role_scope = 'support' ORDER BY created_at")
+      staff: await all("SELECT id, name, username FROM users WHERE role = 'admin' AND role_scope = 'support' ORDER BY created_at")
     };
   });
 
-  router.post('/api/admin/alerts/:id/ack', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin', 'support');
-    const alert = get('SELECT * FROM alerts WHERE id = ?', ctx.params.id);
+  router.post('/api/admin/alerts/:id/ack', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin', 'support');
+    const alert = await get('SELECT * FROM alerts WHERE id = ?', ctx.params.id);
     if (!alert) throw notFound('没有这条告警');
-    run('UPDATE alerts SET ack = 1 WHERE id = ?', alert.id);
-    audit(user, 'alert.ack', alert.id, alert.code);
+    await run('UPDATE alerts SET ack = 1 WHERE id = ?', alert.id);
+    await audit(user, 'alert.ack', alert.id, alert.code);
     return { ok: true };
   });
 
-  router.get('/api/admin/tickets', (ctx) => {
-    requireRole(ctx, 'admin'); requireScope(ctx, 'admin', 'support');
-    const deviceLabel = (t) => {
+  router.get('/api/admin/tickets', async (ctx) => {
+    await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin', 'support');
+    const deviceLabel = async (t) => {
       if (t.kind) {
-        const room = get('SELECT name FROM room_devices WHERE id = ?', t.device_id);
+        const room = await get('SELECT name FROM room_devices WHERE id = ?', t.device_id);
         return `${kindIcon(t.kind)} ${room?.name || kindLabel(t.kind)}`;
       }
-      return maskSn(get('SELECT sn FROM devices WHERE id = ?', t.device_id)?.sn || 'MC-X1-0000');
+      return maskSn((await get('SELECT sn FROM devices WHERE id = ?', t.device_id))?.sn || 'MC-X1-0000');
     };
+    const tickets = await all('SELECT * FROM tickets ORDER BY created_at DESC');
     return {
-      tickets: all('SELECT * FROM tickets ORDER BY created_at DESC').map((t) => ({
+      tickets: await Promise.all(tickets.map(async (t) => ({
         ...t,
-        deviceLabel: deviceLabel(t),
-        replies: all('SELECT * FROM ticket_replies WHERE ticket_id = ? ORDER BY created_at ASC', t.id)
-      }))
+        deviceLabel: await deviceLabel(t),
+        replies: await all('SELECT * FROM ticket_replies WHERE ticket_id = ? ORDER BY created_at ASC', t.id)
+      })))
     };
   });
 
-  router.post('/api/admin/tickets/:id/status', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin', 'support');
-    const ticket = get('SELECT * FROM tickets WHERE id = ?', ctx.params.id);
+  router.post('/api/admin/tickets/:id/status', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin', 'support');
+    const ticket = await get('SELECT * FROM tickets WHERE id = ?', ctx.params.id);
     if (!ticket) throw notFound('没有这张工单');
     const status = ctx.body.status;
     if (!['open', 'processing', 'resolved'].includes(status)) throw badRequest('状态只能是 open/processing/resolved');
-    run('UPDATE tickets SET status = ?, assignee = ?, updated_at = ? WHERE id = ?',
+    await run('UPDATE tickets SET status = ?, assignee = ?, updated_at = ? WHERE id = ?',
       status, ctx.body.assignee || ticket.assignee || user.name, new Date().toISOString(), ticket.id);
-    audit(user, 'ticket.update', ticket.id, status);
-    return { ok: true, ticket: get('SELECT * FROM tickets WHERE id = ?', ticket.id) };
+    await audit(user, 'ticket.update', ticket.id, status);
+    return { ok: true, ticket: await get('SELECT * FROM tickets WHERE id = ?', ticket.id) };
   });
 
   /* ------------------------------ 设备全生命周期 ------------------------------ */
-  router.post('/api/admin/devices', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
+  router.post('/api/admin/devices', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
     const familyId = String(ctx.body.familyId || '');
     const childId = String(ctx.body.childId || '');
-    if (familyId && !get('SELECT id FROM families WHERE id = ?', familyId)) throw notFound('没有这个家庭');
+    if (familyId && !(await get('SELECT id FROM families WHERE id = ?', familyId))) throw notFound('没有这个家庭');
     // 终端一对一：必须绑定且只绑一个孩子
     if (!childId) throw badRequest('学习终端必须绑定一个孩子');
-    const boundChild = get("SELECT * FROM users WHERE id = ? AND role = 'child'", childId);
+    const boundChild = await get("SELECT * FROM users WHERE id = ? AND role = 'child'", childId);
     if (!boundChild) throw notFound('没有这个孩子账号');
     const famId = boundChild?.family_id || familyId || null;
     // 自动编号：同家庭内现有学习终端数 + 1
-    const seq = Number(get('SELECT COUNT(*) AS n FROM devices WHERE family_id = ?', famId)?.n || 0) + 1;
+    const seq = Number((await get('SELECT COUNT(*) AS n FROM devices WHERE family_id = ?', famId))?.n || 0) + 1;
     const model = `学习终端${seq}`;
     let sn = '';
-    do { sn = `MC-X1-${Math.floor(1000 + Math.random() * 9000)}`; } while (get('SELECT id FROM devices WHERE sn = ?', sn));
+    do { sn = `MC-X1-${Math.floor(1000 + Math.random() * 9000)}`; } while (await get('SELECT id FROM devices WHERE sn = ?', sn));
     const id = uid('dev_');
-    run(
+    await run(
       `INSERT INTO devices (id, family_id, sn, model, status, active_state, firmware, app_version, bound_child_id, last_seen, activation_code, chip, note, created_at)
        VALUES (?, ?, ?, ?, 'offline', 'active', ?, '—', ?, NULL, NULL, ?, NULL, ?)`,
       id, famId, sn, model, ctx.body.firmware || '1.4.2',
       boundChild?.id || null, ctx.body.chip || '国产 NPU / 4GB', new Date().toISOString()
     );
-    audit(user, 'device.create', id, `${model} / ${sn}${boundChild ? ` → ${boundChild.name}` : ''}`);
-    emitLink({
+    await audit(user, 'device.create', id, `${model} / ${sn}${boundChild ? ` → ${boundChild.name}` : ''}`);
+    await emitLink({
       linkId: 'L01', from: 'E2', to: 'E3→E0', event: 'device.register', level: 'L2',
       payload: { deviceId: id, familyId: famId }, idempotencyKey: `devreg_${id}`
     });
-    renumberTerminals(famId);
-    return { ok: true, device: get('SELECT * FROM devices WHERE id = ?', id) };
+    await renumberTerminals(famId);
+    return { ok: true, device: await get('SELECT * FROM devices WHERE id = ?', id) };
   });
 
   /** 删除学习终端：同时清理其告警记录，并重排家庭内编号。 */
-  router.delete('/api/admin/devices/:id', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
-    const device = get('SELECT * FROM devices WHERE id = ?', ctx.params.id);
+  router.delete('/api/admin/devices/:id', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    const device = await get('SELECT * FROM devices WHERE id = ?', ctx.params.id);
     if (!device) throw notFound('没有这台设备');
-    run('DELETE FROM alerts WHERE device_id = ?', device.id);
-    run('DELETE FROM devices WHERE id = ?', device.id);
-    renumberTerminals(device.family_id);
-    audit(user, 'device.delete', device.id, `${device.model} / ${device.sn}`);
+    await run('DELETE FROM alerts WHERE device_id = ?', device.id);
+    await run('DELETE FROM devices WHERE id = ?', device.id);
+    await renumberTerminals(device.family_id);
+    await audit(user, 'device.delete', device.id, `${device.model} / ${device.sn}`);
     return { ok: true };
   });
 
   /** 新建房间部件：按所选孩子批量创建（每个孩子每类部件一台，已存在则跳过）。 */
-  router.post('/api/admin/room-devices', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
+  router.post('/api/admin/room-devices', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
     const kind = String(ctx.body.kind || '');
     const childIds = Array.isArray(ctx.body.childIds) ? ctx.body.childIds.map(String) : [];
     const def = ROOM_DEVICE_DEFS.find((x) => x.kind === kind);
     if (!def) throw badRequest('不支持的部件类型');
     if (!childIds.length) throw badRequest('至少选择一个归属孩子');
     // 自动编号基准：同家庭同类型现有部件数
-    let roomSeq = Number(get('SELECT COUNT(*) AS n FROM room_devices WHERE family_id = ? AND kind = ?', ctx.body.familyId || '', def.kind)?.n || 0);
+    let roomSeq = Number((await get('SELECT COUNT(*) AS n FROM room_devices WHERE family_id = ? AND kind = ?', ctx.body.familyId || '', def.kind))?.n || 0);
     let created = 0; const skipped = []; const touchedFamilies = new Set();
     for (const childId of childIds) {
-      const child = get("SELECT id, family_id, name FROM users WHERE id = ? AND role = 'child'", childId);
+      const child = await get("SELECT id, family_id, name FROM users WHERE id = ? AND role = 'child'", childId);
       if (!child) { skipped.push(childId); continue; }
       // 自动编号：同家庭同类型现有部件数 + 1（循环内递增，保证连续）
       roomSeq += 1;
       const name = `${def.name}${roomSeq}`;
       const id = uid('rd_');
-      run(
+      await run(
         `INSERT INTO room_devices (id, child_id, child_ids, family_id, kind, name, icon, is_on, is_gate, active_state, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, 'active', ?)`,
         id, child.id, JSON.stringify([child.id]), child.family_id, def.kind, name, def.icon, def.is_gate, new Date().toISOString()
       );
       created += 1;
-      audit(user, 'room_device.create', id, `为 ${child.name} 新建 ${name}`);
+      await audit(user, 'room_device.create', id, `为 ${child.name} 新建 ${name}`);
       touchedFamilies.add(child.family_id);
     }
-    for (const fam of touchedFamilies) renumberRoomDevices(fam, def.kind);
+    for (const fam of touchedFamilies) await renumberRoomDevices(fam, def.kind);
     return { ok: true, created, skipped };
   });
 
   /** 删除房间部件：同时清理其告警记录，并重排家庭内编号。 */
-  router.delete('/api/admin/room-devices/:id', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
-    const device = get('SELECT * FROM room_devices WHERE id = ?', ctx.params.id);
+  router.delete('/api/admin/room-devices/:id', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    const device = await get('SELECT * FROM room_devices WHERE id = ?', ctx.params.id);
     if (!device) throw notFound('没有这个部件');
-    run('DELETE FROM alerts WHERE device_id = ?', device.id);
-    run('DELETE FROM room_devices WHERE id = ?', device.id);
-    renumberRoomDevices(device.family_id, device.kind);
-    audit(user, 'room_device.delete', device.id, `${device.name}（${device.child_id}）`);
+    await run('DELETE FROM alerts WHERE device_id = ?', device.id);
+    await run('DELETE FROM room_devices WHERE id = ?', device.id);
+    await renumberRoomDevices(device.family_id, device.kind);
+    await audit(user, 'room_device.delete', device.id, `${device.name}（${device.child_id}）`);
     return { ok: true };
   });
 
   /** 房间部件换绑：childIds 可为一个或多个孩子（同一家庭），归属列显示全部名字。 */
-  router.post('/api/admin/room-devices/:id/rebind', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
-    const device = get('SELECT * FROM room_devices WHERE id = ?', ctx.params.id);
+  router.post('/api/admin/room-devices/:id/rebind', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    const device = await get('SELECT * FROM room_devices WHERE id = ?', ctx.params.id);
     if (!device) throw notFound('没有这个部件');
     const ids = Array.isArray(ctx.body.childIds) ? ctx.body.childIds.map(String)
       : (ctx.body.childId ? [String(ctx.body.childId)] : []);
     if (!ids.length) throw badRequest('至少选择一个孩子');
     const names = [];
     for (const cid of ids) {
-      const child = get("SELECT * FROM users WHERE id = ? AND role = 'child'", cid);
+      const child = await get("SELECT * FROM users WHERE id = ? AND role = 'child'", cid);
       if (!child) throw notFound('没有这个孩子账号');
       if (child.family_id !== device.family_id) throw badRequest('孩子必须与设备属于同一个家庭');
       names.push(child.name);
     }
-    run('UPDATE room_devices SET child_ids = ?, child_id = ?, updated_at = ? WHERE id = ?',
+    await run('UPDATE room_devices SET child_ids = ?, child_id = ?, updated_at = ? WHERE id = ?',
       JSON.stringify(ids), ids[0], new Date().toISOString(), device.id);
-    audit(user, 'room_device.rebind', device.id, `${device.name} → ${names.join('、')}`);
-    return { ok: true, device: get('SELECT * FROM room_devices WHERE id = ?', device.id) };
+    await audit(user, 'room_device.rebind', device.id, `${device.name} → ${names.join('、')}`);
+    return { ok: true, device: await get('SELECT * FROM room_devices WHERE id = ?', device.id) };
   });
 
   /** 房间部件激活审核：与学习终端一致，通过后才对孩子可见。 */
-  router.post('/api/admin/room-devices/:id/review', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
-    const device = get('SELECT * FROM room_devices WHERE id = ?', ctx.params.id);
+  router.post('/api/admin/room-devices/:id/review', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    const device = await get('SELECT * FROM room_devices WHERE id = ?', ctx.params.id);
     if (!device) throw notFound('没有这个部件');
     if (!['approve', 'reject'].includes(ctx.body.action)) throw badRequest('只能通过或驳回');
     const next = ctx.body.action === 'approve' ? 'active' : 'rejected';
-    run('UPDATE room_devices SET active_state = ?, updated_at = ? WHERE id = ?', next, new Date().toISOString(), device.id);
+    await run('UPDATE room_devices SET active_state = ?, updated_at = ? WHERE id = ?', next, new Date().toISOString(), device.id);
     if (ctx.body.action === 'approve') {
-      run("UPDATE alerts SET ack = 1 WHERE device_id = ? AND code = 'ROOM_ACTIVATION_PENDING'", device.id);
+      await run("UPDATE alerts SET ack = 1 WHERE device_id = ? AND code = 'ROOM_ACTIVATION_PENDING'", device.id);
     }
-    audit(user, `room_device.review.${ctx.body.action}`, device.id, `${device.name} → ${next}`);
-    return { ok: true, device: get('SELECT * FROM room_devices WHERE id = ?', device.id) };
+    await audit(user, `room_device.review.${ctx.body.action}`, device.id, `${device.name} → ${next}`);
+    return { ok: true, device: await get('SELECT * FROM room_devices WHERE id = ?', device.id) };
   });
 
-  router.post('/api/admin/devices/:id/rebind', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
-    const device = get('SELECT * FROM devices WHERE id = ?', ctx.params.id);
+  router.post('/api/admin/devices/:id/rebind', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    const device = await get('SELECT * FROM devices WHERE id = ?', ctx.params.id);
     if (!device) throw notFound('没有这台设备');
     const childId = String(ctx.body.childId || '');
-    const child = get("SELECT * FROM users WHERE id = ? AND role = 'child'", childId);
+    const child = await get("SELECT * FROM users WHERE id = ? AND role = 'child'", childId);
     if (!child) throw notFound('没有这个孩子账号');
     if (device.family_id && child.family_id !== device.family_id) throw badRequest('换绑的孩子要和原家庭一致');
-    run('UPDATE devices SET bound_child_id = ?, family_id = ?, active_state = ? WHERE id = ?', child.id, child.family_id, 'active', device.id);
-    audit(user, 'device.rebind', device.id, `换绑到 ${child.name}`);
-    emitLink({
+    await run('UPDATE devices SET bound_child_id = ?, family_id = ?, active_state = ? WHERE id = ?', child.id, child.family_id, 'active', device.id);
+    await audit(user, 'device.rebind', device.id, `换绑到 ${child.name}`);
+    await emitLink({
       linkId: 'L01', from: 'E2', to: 'E3→E0', event: 'device.rebind',
       payload: { deviceId: device.id, childId: child.id }, idempotencyKey: `rebind_${device.id}_${Date.now()}`
     });
-    return { ok: true, device: get('SELECT * FROM devices WHERE id = ?', device.id) };
+    return { ok: true, device: await get('SELECT * FROM devices WHERE id = ?', device.id) };
   });
 
-  router.post('/api/admin/devices/:id/unbind', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
-    const device = get('SELECT * FROM devices WHERE id = ?', ctx.params.id);
+  router.post('/api/admin/devices/:id/unbind', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    const device = await get('SELECT * FROM devices WHERE id = ?', ctx.params.id);
     if (!device) throw notFound('没有这台设备');
-    run('UPDATE devices SET bound_child_id = NULL, active_state = ? WHERE id = ?', 'pending', device.id);
-    audit(user, 'device.unbind', device.id, '解绑后回到待激活状态');
-    return { ok: true, device: get('SELECT * FROM devices WHERE id = ?', device.id) };
+    await run('UPDATE devices SET bound_child_id = NULL, active_state = ? WHERE id = ?', 'pending', device.id);
+    await audit(user, 'device.unbind', device.id, '解绑后回到待激活状态');
+    return { ok: true, device: await get('SELECT * FROM devices WHERE id = ?', device.id) };
   });
 
-  router.get('/api/admin/devices/:id/diagnose', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin', 'support');
-    const device = get('SELECT * FROM devices WHERE id = ?', ctx.params.id);
+  router.get('/api/admin/devices/:id/diagnose', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin', 'support');
+    const device = await get('SELECT * FROM devices WHERE id = ?', ctx.params.id);
     if (!device) throw notFound('没有这台设备');
-    audit(user, 'admin.view.diagnose', device.id, '远程诊断设备状态');
-    const last = get('SELECT zone, ts FROM signal_log WHERE device_id = ? ORDER BY ts DESC LIMIT 1', device.id);
+    await audit(user, 'admin.view.diagnose', device.id, '远程诊断设备状态');
+    const last = await get('SELECT zone, ts FROM signal_log WHERE device_id = ? ORDER BY ts DESC LIMIT 1', device.id);
     return {
       device: {
         id: device.id, sn: maskSn(device.sn), model: device.model, status: device.status,
@@ -513,212 +519,212 @@ export function registerAdmin(router) {
       },
       currentZone: last?.zone || 'unknown',
       zoneUpdatedAt: last?.ts || null,
-      openAlerts: Number(get('SELECT COUNT(*) AS n FROM alerts WHERE device_id = ? AND ack = 0', device.id)?.n || 0),
+      openAlerts: Number((await get('SELECT COUNT(*) AS n FROM alerts WHERE device_id = ? AND ack = 0', device.id))?.n || 0),
       note: '远程诊断只返回设备状态与结构化判区结果；影像、音频、笔迹原始数据不存在于管理端。'
     };
   });
 
   /* ------------------------------ 客服工单闭环 ------------------------------ */
-  router.post('/api/admin/tickets', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
+  router.post('/api/admin/tickets', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
     const title = String(ctx.body.title || '').trim();
     if (!title) throw badRequest('给工单写个标题');
     const deviceId = String(ctx.body.deviceId || '');
     let kind = String(ctx.body.kind || '');
     if (deviceId) {
-      const room = get('SELECT kind FROM room_devices WHERE id = ?', deviceId);
-      const terminal = get('SELECT id FROM devices WHERE id = ?', deviceId);
+      const room = await get('SELECT kind FROM room_devices WHERE id = ?', deviceId);
+      const terminal = await get('SELECT id FROM devices WHERE id = ?', deviceId);
       if (room) kind = room.kind;
       else if (!terminal) throw badRequest('没有这台设备');
     }
     const id = uid('tk_');
-    run(
+    await run(
       `INSERT INTO tickets (id, family_id, device_id, kind, title, body, status, priority, assignee, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)`,
       id, ctx.body.familyId || null, deviceId || null, kind || null, title, ctx.body.body || '',
       ctx.body.priority === 'high' ? 'high' : 'normal', ctx.body.assignee || null,
       new Date().toISOString(), new Date().toISOString()
     );
-    audit(user, 'ticket.create', id, title);
-    return { ok: true, ticket: get('SELECT * FROM tickets WHERE id = ?', id) };
+    await audit(user, 'ticket.create', id, title);
+    return { ok: true, ticket: await get('SELECT * FROM tickets WHERE id = ?', id) };
   });
 
-  router.post('/api/admin/tickets/:id/reply', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin', 'support');
-    const ticket = get('SELECT * FROM tickets WHERE id = ?', ctx.params.id);
+  router.post('/api/admin/tickets/:id/reply', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin', 'support');
+    const ticket = await get('SELECT * FROM tickets WHERE id = ?', ctx.params.id);
     if (!ticket) throw notFound('没有这张工单');
     const body = String(ctx.body.body || '').trim();
     if (!body) throw badRequest('回复不能为空');
-    run('INSERT INTO ticket_replies (id, ticket_id, author, role, body, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    await run('INSERT INTO ticket_replies (id, ticket_id, author, role, body, created_at) VALUES (?, ?, ?, ?, ?, ?)',
       uid('trp_'), ticket.id, user.name, user.role, body, new Date().toISOString());
-    run('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?',
+    await run('UPDATE tickets SET status = ?, updated_at = ? WHERE id = ?',
       ctx.body.status || 'processing', new Date().toISOString(), ticket.id);
-    audit(user, 'ticket.reply', ticket.id, body.slice(0, 80));
-    return { ok: true, replies: all('SELECT * FROM ticket_replies WHERE ticket_id = ? ORDER BY created_at ASC', ticket.id) };
+    await audit(user, 'ticket.reply', ticket.id, body.slice(0, 80));
+    return { ok: true, replies: await all('SELECT * FROM ticket_replies WHERE ticket_id = ? ORDER BY created_at ASC', ticket.id) };
   });
 
-  router.get('/api/admin/audit', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
-    audit(user, 'admin.view.audit', 'audit_logs', '查看审计日志');
+  router.get('/api/admin/audit', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    await audit(user, 'admin.view.audit', 'audit_logs', '查看审计日志');
     return {
-      logs: all('SELECT * FROM audit_logs ORDER BY ts DESC LIMIT 100'),
+      logs: await all('SELECT * FROM audit_logs ORDER BY ts DESC LIMIT 100'),
       note: '管理员每一次碰到数据都留痕。越权访问在这里也是可见的（allowed = 0）。'
     };
   });
 
   /* ------------------------------ 规则与内容配置 ------------------------------ */
-  router.get('/api/admin/config', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
-    audit(user, 'admin.view.config', 'rules', '查看规则配置台');
+  router.get('/api/admin/config', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    await audit(user, 'admin.view.config', 'rules', '查看规则配置台');
     return {
       bands: Object.values(BANDS), negotiable: NEGOTIABLE, negotiationPolicy: NEGOTIATION_POLICY,
       objectionReasons: Object.values(OBJECTION_REASONS), toneRules: TONE_RULES, safety: SAFETY,
       coinRules: COIN_RULES, contentGuide: CONTENT_GUIDE,
-      overrides: all('SELECT * FROM config_overrides ORDER BY scope, key')
+      overrides: await all('SELECT * FROM config_overrides ORDER BY scope, key')
     };
   });
 
-  router.post('/api/admin/config', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
+  router.post('/api/admin/config', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
     const scope = String(ctx.body.scope || '').trim();
     const key = String(ctx.body.key || '').trim();
     const value = String(ctx.body.value ?? '').trim();
     if (!scope || !key || !value) throw badRequest('配置范围、键和值都要填');
-    run(
+    await run(
       `INSERT INTO config_overrides (id, scope, key, value, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
       uid('cfg_'), scope, key, value, user.id, new Date().toISOString()
     );
-    audit(user, 'config.update', `${scope}.${key}`, value);
+    await audit(user, 'config.update', `${scope}.${key}`, value);
     // 每日协商次数覆盖立即生效：更新所有孩子当天的额度（低学段仍按红线最多 2 次）
     if (key === 'dailyQuota' && (scope === 'negotiation' || scope === 'global')) {
       const limit = Math.max(1, Math.min(8, Number(value) || 3));
       const today = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
-      run(`UPDATE quotas SET negotiate_limit = MIN(2, ?) WHERE date = ? AND child_id IN (SELECT id FROM users WHERE role = 'child' AND grade < 3)`, limit, today);
-      run(`UPDATE quotas SET negotiate_limit = ? WHERE date = ? AND child_id IN (SELECT id FROM users WHERE role = 'child' AND (grade >= 3 OR grade IS NULL))`, limit, today);
+      await run(`UPDATE quotas SET negotiate_limit = MIN(2, ?) WHERE date = ? AND child_id IN (SELECT id FROM users WHERE role = 'child' AND grade < 3)`, limit, today);
+      await run(`UPDATE quotas SET negotiate_limit = ? WHERE date = ? AND child_id IN (SELECT id FROM users WHERE role = 'child' AND (grade >= 3 OR grade IS NULL))`, limit, today);
     }
-    emitLink({
+    await emitLink({
       linkId: 'L11', from: 'E2', to: 'E0→E1', event: 'content.sync', level: 'L2',
       payload: { scope, key }, idempotencyKey: `cfg_${scope}_${key}_${Date.now()}`
     });
-    notify({ familyId: null, audience: 'parent', kind: 'content.updated', title: '规则配置已更新', body: `${scope}.${key}`, level: 'info', emit: false });
-    return { ok: true, override: get('SELECT * FROM config_overrides WHERE scope = ? AND key = ?', scope, key) };
+    await notify({ familyId: null, audience: 'parent', kind: 'content.updated', title: '规则配置已更新', body: `${scope}.${key}`, level: 'info', emit: false });
+    return { ok: true, override: await get('SELECT * FROM config_overrides WHERE scope = ? AND key = ?', scope, key) };
   });
 
-  router.get('/api/admin/content', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
-    audit(user, 'admin.view.content', 'knowledge', '查看内容与知识库');
+  router.get('/api/admin/content', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    await audit(user, 'admin.view.content', 'knowledge', '查看内容与知识库');
     return {
-      textbooks: all('SELECT * FROM textbooks ORDER BY grade, subject'),
-      knowledgePoints: all(
+      textbooks: await all('SELECT * FROM textbooks ORDER BY grade, subject'),
+      knowledgePoints: await all(
         `SELECT k.*, p.name AS parent_name FROM knowledge_points k
           LEFT JOIN knowledge_points p ON p.id = k.parent_id ORDER BY k.grade, k.subject, k.level`
       ),
-      questions: all('SELECT * FROM questions ORDER BY kp_id, difficulty LIMIT 100'),
-      allowlist: all('SELECT * FROM content_allowlist ORDER BY created_at DESC'),
-      audits: all('SELECT * FROM content_audits ORDER BY created_at DESC LIMIT 50'),
+      questions: await all('SELECT * FROM questions ORDER BY kp_id, difficulty LIMIT 100'),
+      allowlist: await all('SELECT * FROM content_allowlist ORDER BY created_at DESC'),
+      audits: await all('SELECT * FROM content_audits ORDER BY created_at DESC LIMIT 50'),
       llm: llmStatus(),
       guide: CONTENT_GUIDE
     };
   });
 
-  router.post('/api/admin/content', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
+  router.post('/api/admin/content', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
     const kind = ctx.body.kind;
     const id = uid(`ct_${kind}_`);
     if (kind === 'textbook') {
-      run('INSERT INTO textbooks (id, subject, edition, grade, term) VALUES (?, ?, ?, ?, ?)',
+      await run('INSERT INTO textbooks (id, subject, edition, grade, term) VALUES (?, ?, ?, ?, ?)',
         id, ctx.body.subject || '语文', ctx.body.edition || '人教版', Number(ctx.body.grade) || 1, ctx.body.term || '上册');
     } else if (kind === 'kp') {
-      run(`INSERT INTO knowledge_points (id, subject, grade, code, name, parent_id, level, hint_line, description)
+      await run(`INSERT INTO knowledge_points (id, subject, grade, code, name, parent_id, level, hint_line, description)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         id, ctx.body.subject || '语文', Number(ctx.body.grade) || 1, ctx.body.code || '', ctx.body.name || '新知识点',
         ctx.body.parentId || null, Number(ctx.body.level) || 1, ctx.body.hintLine || '', ctx.body.description || '');
     } else if (kind === 'question') {
-      run(`INSERT INTO questions (id, kp_id, kind, stem, answer, steps, difficulty, source)
+      await run(`INSERT INTO questions (id, kp_id, kind, stem, answer, steps, difficulty, source)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         id, ctx.body.kpId || null, ctx.body.qkind || 'original', ctx.body.stem || '', ctx.body.answer || '',
         JSON.stringify(Array.isArray(ctx.body.steps) ? ctx.body.steps : []), Number(ctx.body.difficulty) || 2, ctx.body.source || '管理端录入');
     } else if (kind === 'allowlist') {
-      run('INSERT INTO content_allowlist (id, kp_id, answer, source, status, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      await run('INSERT INTO content_allowlist (id, kp_id, answer, source, status, created_at) VALUES (?, ?, ?, ?, ?, ?)',
         id, ctx.body.kpId || null, ctx.body.answer || '', ctx.body.source || '管理端录入', 'approved', new Date().toISOString());
     } else {
       throw badRequest('只支持教材、知识点、题目和答案白名单');
     }
-    audit(user, `content.create.${kind}`, id, ctx.body.name || ctx.body.title || ctx.body.stem || '');
-    emitLink({
+    await audit(user, `content.create.${kind}`, id, ctx.body.name || ctx.body.title || ctx.body.stem || '');
+    await emitLink({
       linkId: 'L11', from: 'E2', to: 'E0→E1', event: 'content.sync', level: 'L2',
       payload: { kind, id }, idempotencyKey: `content_${id}`
     });
     return { ok: true, id };
   });
 
-  router.post('/api/admin/content/:id/review', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
+  router.post('/api/admin/content/:id/review', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
     const verdict = ctx.body.verdict === 'reject' ? 'reject' : 'pass';
-    run('INSERT INTO content_audits (id, item_type, item_id, reviewer, verdict, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    await run('INSERT INTO content_audits (id, item_type, item_id, reviewer, verdict, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
       uid('ca_'), ctx.body.itemType || 'content', ctx.params.id, user.name, verdict, ctx.body.note || '', new Date().toISOString());
-    audit(user, 'content.review', ctx.params.id, verdict);
+    await audit(user, 'content.review', ctx.params.id, verdict);
     return { ok: true, verdict };
   });
 
   /** AI 生成学习内容：大模型按年级/科目产出教材、知识点与题目，直接落库。 */
   router.post('/api/admin/content/ai', async (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
     const grade = Math.min(6, Math.max(1, Number(ctx.body.grade) || 3));
     const subject = String(ctx.body.subject || '全科').slice(0, 20);
     const focus = String(ctx.body.focus || '').slice(0, 200);
     const result = await llmKnowledge({ grade, subject, focus });
     if (!result.ok) {
-      audit(user, 'content.ai.fail', 'knowledge', `${grade}年级 ${subject}：${result.reason}`);
+      await audit(user, 'content.ai.fail', 'knowledge', `${grade}年级 ${subject}：${result.reason}`);
       return { ok: false, reason: result.reason, detail: result.detail || '' };
     }
     const saved = { textbooks: 0, knowledgePoints: 0, questions: 0 };
     for (const t of result.textbooks) {
-      const dup = get('SELECT id FROM textbooks WHERE edition = ? AND subject = ? AND grade = ?', t.edition, t.subject, t.grade);
+      const dup = await get('SELECT id FROM textbooks WHERE edition = ? AND subject = ? AND grade = ?', t.edition, t.subject, t.grade);
       if (dup) continue;
-      run('INSERT INTO textbooks (id, subject, edition, grade, term) VALUES (?, ?, ?, ?, ?)',
+      await run('INSERT INTO textbooks (id, subject, edition, grade, term) VALUES (?, ?, ?, ?, ?)',
         uid('ct_textbook_'), t.subject, t.edition, t.grade, t.term);
       saved.textbooks++;
     }
     const kpIdByName = {};
     for (const k of result.knowledgePoints) {
-      const dup = get('SELECT id FROM knowledge_points WHERE name = ? AND grade = ?', k.name, grade);
+      const dup = await get('SELECT id FROM knowledge_points WHERE name = ? AND grade = ?', k.name, grade);
       if (dup) { kpIdByName[k.name] = dup.id; continue; }
       const id = uid('ct_kp_');
-      run(`INSERT INTO knowledge_points (id, subject, grade, code, name, parent_id, level, hint_line, description)
+      await run(`INSERT INTO knowledge_points (id, subject, grade, code, name, parent_id, level, hint_line, description)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         id, k.subject, grade, '', k.name, null, k.level, k.hintLine, k.description);
       kpIdByName[k.name] = id;
       saved.knowledgePoints++;
     }
     for (const q of result.questions) {
-      run(`INSERT INTO questions (id, kp_id, kind, stem, answer, steps, difficulty, source)
+      await run(`INSERT INTO questions (id, kp_id, kind, stem, answer, steps, difficulty, source)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         uid('ct_question_'), kpIdByName[q.kpName] || null, 'original', q.stem, q.answer, '[]', q.difficulty, 'AI·DeepSeek');
       saved.questions++;
     }
-    audit(user, 'content.ai.generate', 'knowledge', `${grade}年级 ${subject}：教材${saved.textbooks} 知识点${saved.knowledgePoints} 题目${saved.questions}`);
-    emitLink({
+    await audit(user, 'content.ai.generate', 'knowledge', `${grade}年级 ${subject}：教材${saved.textbooks} 知识点${saved.knowledgePoints} 题目${saved.questions}`);
+    await emitLink({
       linkId: 'L11', from: 'E2', to: 'E0→E1', event: 'content.sync', level: 'L2',
       payload: { kind: 'ai_generate', grade, subject, saved }, idempotencyKey: `content_ai_${Date.now()}`
     });
-    notify({ familyId: null, audience: 'parent', kind: 'content.updated', title: '知识库已由大模型更新', body: `${grade}年级 ${subject} 新增内容已同步`, level: 'info', emit: false });
+    await notify({ familyId: null, audience: 'parent', kind: 'content.updated', title: '知识库已由大模型更新', body: `${grade}年级 ${subject} 新增内容已同步`, level: 'info', emit: false });
     return { ok: true, summary: result.summary, plan: result.plan, saved, model: llmStatus().model };
   });
 
   /* ------------------------------ 话术验收台 ------------------------------ */
-  router.get('/api/admin/tone', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
-    audit(user, 'admin.view.tone', 'templates', '查看话术库');
+  router.get('/api/admin/tone', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    await audit(user, 'admin.view.tone', 'templates', '查看话术库');
     return {
       rules: TONE_RULES, safety: SAFETY, templates: templateCatalog(),
-      audits: all("SELECT * FROM content_audits WHERE item_type = 'tone' ORDER BY created_at DESC LIMIT 50")
+      audits: await all("SELECT * FROM content_audits WHERE item_type = 'tone' ORDER BY created_at DESC LIMIT 50")
     };
   });
 
   router.post('/api/admin/tone/check', async (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
     const text = String(ctx.body.text || '').trim();
     const band = BANDS[ctx.body.band] || BANDS.mid;
     const result = checkTextRedlines(text, band);
@@ -726,23 +732,23 @@ export function registerAdmin(router) {
     const ai = await llmToneCheck({ text, band });
     const aiOk = ai.available ? ai.ok : true;
     const verdict = result.ok && gradeFit.ok && aiOk ? 'pass' : 'reject';
-    run('INSERT INTO content_audits (id, item_type, item_id, reviewer, verdict, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    await run('INSERT INTO content_audits (id, item_type, item_id, reviewer, verdict, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
       uid('ca_'), 'tone', null, user.name, verdict,
       JSON.stringify({ text, checks: result.tone.checks, gradeFit, ai }), new Date().toISOString());
-    audit(user, 'tone.check', 'text', verdict);
+    await audit(user, 'tone.check', 'text', verdict);
     return { ...result, gradeFit, ai, verdict, band: band.key, model: llmStatus().model };
   });
 
   /* ------------------------------ 订阅与订单 ------------------------------ */
-  router.get('/api/admin/subscriptions', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
-    audit(user, 'admin.view.subscriptions', 'billing', '查看订阅与订单');
-    const subscriptions = all('SELECT * FROM subscriptions ORDER BY created_at DESC');
-    const orders = all('SELECT * FROM orders ORDER BY created_at DESC LIMIT 100');
-    const plans = all('SELECT * FROM subscription_plans ORDER BY created_at ASC');
+  router.get('/api/admin/subscriptions', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    await audit(user, 'admin.view.subscriptions', 'billing', '查看订阅与订单');
+    const subscriptions = await all('SELECT * FROM subscriptions ORDER BY created_at DESC');
+    const orders = await all('SELECT * FROM orders ORDER BY created_at DESC LIMIT 100');
+    const plans = await all('SELECT * FROM subscription_plans ORDER BY created_at ASC');
     // 每个家庭的学习终端套数：一套终端对应一个订阅套餐
     const deviceCounts = Object.fromEntries(
-      all('SELECT family_id, COUNT(*) AS n FROM devices WHERE family_id IS NOT NULL GROUP BY family_id').map((r) => [r.family_id, r.n])
+      (await all('SELECT family_id, COUNT(*) AS n FROM devices WHERE family_id IS NOT NULL GROUP BY family_id')).map((r) => [r.family_id, r.n])
     );
     return {
       subscriptions,
@@ -754,23 +760,23 @@ export function registerAdmin(router) {
     };
   });
 
-  router.post('/api/admin/subscriptions/:id/refund', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
-    const sub = get('SELECT * FROM subscriptions WHERE id = ?', ctx.params.id);
+  router.post('/api/admin/subscriptions/:id/refund', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    const sub = await get('SELECT * FROM subscriptions WHERE id = ?', ctx.params.id);
     if (!sub) throw notFound('没有这条订阅');
-    run("UPDATE subscriptions SET status = 'refunded', auto_renew = 0 WHERE id = ?", sub.id);
-    run(
+    await run("UPDATE subscriptions SET status = 'refunded', auto_renew = 0 WHERE id = ?", sub.id);
+    await run(
       `UPDATE orders SET status = 'refunded'
         WHERE id = (SELECT id FROM orders WHERE family_id = ? AND kind = 'subscription' ORDER BY created_at DESC LIMIT 1)`,
       sub.family_id
     );
-    audit(user, 'subscription.refund', sub.id, '退款完成');
-    emitLink({
+    await audit(user, 'subscription.refund', sub.id, '退款完成');
+    await emitLink({
       linkId: 'L12', from: 'E2', to: 'E0/E2', event: 'subscription.sync', level: 'L2',
       payload: { familyId: sub.family_id, status: 'refunded' }, idempotencyKey: `refund_${sub.id}_${Date.now()}`
     });
-    notify({ familyId: sub.family_id, audience: 'parent', kind: 'subscription.changed', title: '订阅退款已处理', body: '内容权益已回收，安全功能不受影响。', level: 'warn', emit: false });
-    return { ok: true, subscription: get('SELECT * FROM subscriptions WHERE id = ?', sub.id) };
+    await notify({ familyId: sub.family_id, audience: 'parent', kind: 'subscription.changed', title: '订阅退款已处理', body: '内容权益已回收，安全功能不受影响。', level: 'warn', emit: false });
+    return { ok: true, subscription: await get('SELECT * FROM subscriptions WHERE id = ?', sub.id) };
   });
 
   /* ------------------------------ 套餐管理 ------------------------------ */
@@ -781,84 +787,84 @@ export function registerAdmin(router) {
     description: String(ctx.body.description || '').trim().slice(0, 200)
   });
 
-  router.post('/api/admin/plans', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
+  router.post('/api/admin/plans', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
     const p = planBody(ctx);
     if (!p.name) throw badRequest('套餐名称必填');
     if (!p.price) throw badRequest('价格必填且大于 0');
     const id = uid('plan_');
-    run(`INSERT INTO subscription_plans (id, code, name, price, months, description, status, created_at, updated_at)
+    await run(`INSERT INTO subscription_plans (id, code, name, price, months, description, status, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
       id, ctx.body.code || null, p.name, p.price, p.months, p.description, new Date().toISOString(), new Date().toISOString());
-    audit(user, 'plan.create', id, `${p.name} ¥${p.price} / ${p.months} 月`);
-    notify({ familyId: null, audience: 'parent', kind: 'subscription.changed', title: '新套餐上架', body: `${p.name}：¥${p.price}`, level: 'info', emit: false });
+    await audit(user, 'plan.create', id, `${p.name} ¥${p.price} / ${p.months} 月`);
+    await notify({ familyId: null, audience: 'parent', kind: 'subscription.changed', title: '新套餐上架', body: `${p.name}：¥${p.price}`, level: 'info', emit: false });
     return { ok: true, id };
   });
 
-  router.post('/api/admin/plans/:id/update', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
-    const plan = get('SELECT * FROM subscription_plans WHERE id = ?', ctx.params.id);
+  router.post('/api/admin/plans/:id/update', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    const plan = await get('SELECT * FROM subscription_plans WHERE id = ?', ctx.params.id);
     if (!plan) throw notFound('没有这个套餐');
     const p = planBody(ctx);
     if (!p.name) throw badRequest('套餐名称必填');
     if (!p.price) throw badRequest('价格必填且大于 0');
-    run('UPDATE subscription_plans SET name = ?, price = ?, months = ?, description = ?, updated_at = ? WHERE id = ?',
+    await run('UPDATE subscription_plans SET name = ?, price = ?, months = ?, description = ?, updated_at = ? WHERE id = ?',
       p.name, p.price, p.months, p.description, new Date().toISOString(), plan.id);
-    audit(user, 'plan.update', plan.id, `${plan.name} → ${p.name} ¥${p.price} / ${p.months} 月`);
-    return { ok: true, plan: get('SELECT * FROM subscription_plans WHERE id = ?', plan.id) };
+    await audit(user, 'plan.update', plan.id, `${plan.name} → ${p.name} ¥${p.price} / ${p.months} 月`);
+    return { ok: true, plan: await get('SELECT * FROM subscription_plans WHERE id = ?', plan.id) };
   });
 
-  router.post('/api/admin/plans/:id/status', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
-    const plan = get('SELECT * FROM subscription_plans WHERE id = ?', ctx.params.id);
+  router.post('/api/admin/plans/:id/status', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    const plan = await get('SELECT * FROM subscription_plans WHERE id = ?', ctx.params.id);
     if (!plan) throw notFound('没有这个套餐');
     const status = ctx.body.status === 'active' ? 'active' : 'off';
-    run('UPDATE subscription_plans SET status = ?, updated_at = ? WHERE id = ?', status, new Date().toISOString(), plan.id);
-    audit(user, status === 'active' ? 'plan.上架' : 'plan.下架', plan.id, plan.name);
+    await run('UPDATE subscription_plans SET status = ?, updated_at = ? WHERE id = ?', status, new Date().toISOString(), plan.id);
+    await audit(user, status === 'active' ? 'plan.上架' : 'plan.下架', plan.id, plan.name);
     if (status === 'off') {
-      notify({ familyId: null, audience: 'parent', kind: 'subscription.changed', title: '套餐已下架', body: `${plan.name} 不再接受新订阅，已生效订阅不受影响。`, level: 'info', emit: false });
+      await notify({ familyId: null, audience: 'parent', kind: 'subscription.changed', title: '套餐已下架', body: `${plan.name} 不再接受新订阅，已生效订阅不受影响。`, level: 'info', emit: false });
     }
     return { ok: true, status };
   });
 
   /* ------------------------------ 合规与数据处置 ------------------------------ */
-  router.get('/api/admin/compliance', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
-    audit(user, 'admin.view.compliance', 'compliance', '查看合规与资质');
+  router.get('/api/admin/compliance', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    await audit(user, 'admin.view.compliance', 'compliance', '查看合规与资质');
     return {
-      filings: all('SELECT * FROM compliance_filings ORDER BY filed_at DESC'),
-      consents: Number(get('SELECT COUNT(*) AS n FROM consents')?.n || 0),
+      filings: await all('SELECT * FROM compliance_filings ORDER BY filed_at DESC'),
+      consents: Number((await get('SELECT COUNT(*) AS n FROM consents'))?.n || 0),
       boundary: { can: '设备状态与结构化指标', cannot: '家庭端影像、音频、笔迹原始数据' }
     };
   });
 
-  router.post('/api/admin/compliance', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
+  router.post('/api/admin/compliance', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
     const title = String(ctx.body.title || '').trim();
     if (!title) throw badRequest('给备案材料写个标题');
     const id = uid('cf_');
-    run(`INSERT INTO compliance_filings (id, kind, title, reference, status, note, filed_at)
+    await run(`INSERT INTO compliance_filings (id, kind, title, reference, status, note, filed_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
       id, ctx.body.kind || 'content_review', title, ctx.body.reference || null,
       ctx.body.status === 'filed' ? 'filed' : 'pending', ctx.body.note || null, new Date().toISOString());
-    audit(user, 'compliance.filing', id, title);
-    return { ok: true, filing: get('SELECT * FROM compliance_filings WHERE id = ?', id) };
+    await audit(user, 'compliance.filing', id, title);
+    return { ok: true, filing: await get('SELECT * FROM compliance_filings WHERE id = ?', id) };
   });
 
-  router.post('/api/admin/data-wipe', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
+  router.post('/api/admin/data-wipe', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
     const childId = String(ctx.body.childId || '');
-    const child = get("SELECT * FROM users WHERE id = ? AND role = 'child'", childId);
+    const child = await get("SELECT * FROM users WHERE id = ? AND role = 'child'", childId);
     if (!child) throw notFound('没有这个孩子账号');
-    const counts = wipeChildHistory(child.id);
-    audit(user, 'admin.data.wipe', child.id, ctx.body.reason || '管理端执行家长清空的后台动作');
+    const counts = await wipeChildHistory(child.id);
+    await audit(user, 'admin.data.wipe', child.id, ctx.body.reason || '管理端执行家长清空的后台动作');
     return { ok: true, child: { id: child.id, name: child.name }, counts };
   });
 
   /** 越权探针：证明“系统层面做不到” */
-  router.post('/api/admin/probe-content', (ctx) => {
-    const user = requireRole(ctx, 'admin'); requireScope(ctx, 'admin');
-    audit(user, 'family.raw_media.read', ctx.body.target || 'unknown', '尝试调取家庭端影像/音频/笔迹原始数据', 0);
+  router.post('/api/admin/probe-content', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    await audit(user, 'family.raw_media.read', ctx.body.target || 'unknown', '尝试调取家庭端影像/音频/笔迹原始数据', 0);
     throw forbidden(
       '拒绝访问：管理端没有影像、音频、笔迹原始数据的入口。这不是权限没配好，是系统层面不存在这个接口。',
       'raw_content_unavailable',

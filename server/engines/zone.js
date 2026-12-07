@@ -10,17 +10,17 @@ import { build } from './tone.js';
 
 const states = new Map();
 
-function loadOpenSegment(childId) {
+async function loadOpenSegment(childId) {
   return get(
     'SELECT * FROM zone_segments WHERE child_id = ? AND end_at IS NULL ORDER BY start_at DESC LIMIT 1',
     childId
   );
 }
 
-export function getState(childId) {
+export async function getState(childId) {
   if (states.has(childId)) return states.get(childId);
-  const open = loadOpenSegment(childId);
-  const lastLog = get('SELECT decision FROM signal_log WHERE child_id = ? ORDER BY ts DESC LIMIT 1', childId);
+  const open = await loadOpenSegment(childId);
+  const lastLog = await get('SELECT decision FROM signal_log WHERE child_id = ? ORDER BY ts DESC LIMIT 1', childId);
   const st = {
     childId,
     zone: open?.zone || 'life',
@@ -50,16 +50,16 @@ export function gatesFor(zone) {
   ];
 }
 
-function closeSegment(childId, at, patch = {}) {
-  const open = loadOpenSegment(childId);
+async function closeSegment(childId, at, patch = {}) {
+  const open = await loadOpenSegment(childId);
   if (!open) return null;
-  run('UPDATE zone_segments SET end_at = ?, care_flag = ? WHERE id = ?', at, Number(!!(patch.care ?? open.care_flag)), open.id);
+  await run('UPDATE zone_segments SET end_at = ?, care_flag = ? WHERE id = ?', at, Number(!!(patch.care ?? open.care_flag)), open.id);
   return open;
 }
 
-function openSegment(childId, zone, at, source = 'inferred', care = 0) {
+async function openSegment(childId, zone, at, source = 'inferred', care = 0) {
   const id = uid('seg_');
-  run(
+  await run(
     `INSERT INTO zone_segments (id, child_id, date, zone, start_at, end_at, source, content_visible, care_flag)
      VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
     id, childId, localDate(new Date(at)), zone, at, source, ZONES[zone].device.dataLands ? 1 : 0, Number(!!care)
@@ -71,8 +71,8 @@ function openSegment(childId, zone, at, source = 'inferred', care = 0) {
  * 判定入口：六路信号 → 区 + 闸门 + 决策说明
  * 非学习区的任何内容型字段，在这里被丢弃：不写盘、不入库、不上传。
  */
-export function evaluate({ childId, deviceId, signals = {}, persist = true }) {
-  const st = getState(childId);
+export async function evaluate({ childId, deviceId, signals = {}, persist = true }) {
+  const st = await getState(childId);
   const at = nowIso();
   const s = {
     position: signals.position ?? 'desk',
@@ -182,9 +182,9 @@ export function evaluate({ childId, deviceId, signals = {}, persist = true }) {
 
   const changed = zone !== st.zone || (mode === 'care' && !st.care);
   if (persist && changed) {
-    transaction(() => {
-      closeSegment(childId, at, { care });
-      openSegment(childId, zone, at, s.privacyKey ? 'privacy_key' : s.activity === 'cry' ? 'care' : 'inferred', care ? 1 : 0);
+    await transaction(async () => {
+      await closeSegment(childId, at, { care });
+      await openSegment(childId, zone, at, s.privacyKey ? 'privacy_key' : s.activity === 'cry' ? 'care' : 'inferred', care ? 1 : 0);
     });
   }
 
@@ -194,7 +194,7 @@ export function evaluate({ childId, deviceId, signals = {}, persist = true }) {
   });
 
   if (persist && !['private', 'care'].includes(zone)) {
-    run(
+    await run(
       `INSERT INTO signal_log (id, device_id, child_id, ts, zone, payload, decision) VALUES (?, ?, ?, ?, ?, ?, ?)`,
       uid('sg_'), deviceId || 'dev_1', childId, at, zone, JSON.stringify({
         ...s,
@@ -224,38 +224,38 @@ export function evaluate({ childId, deviceId, signals = {}, persist = true }) {
   };
 }
 
-export function privacyKey(childId, on, band = 3) {
-  const st = getState(childId);
+export async function privacyKey(childId, on, band = 3) {
+  const st = await getState(childId);
   const at = nowIso();
   if (on) {
-    transaction(() => {
-      closeSegment(childId, at);
-      openSegment(childId, 'private', at, 'privacy_key', 0);
+    await transaction(async () => {
+      await closeSegment(childId, at);
+      await openSegment(childId, 'private', at, 'privacy_key', 0);
     });
     const line = build('zone_leave', {}, band);
     Object.assign(st, { zone: 'private', mode: 'privacy_key', care: false, segmentStart: at, graceUntil: null, lastDecision: '隐私键：立即物理断开' });
-    run('INSERT INTO privacy_events (id, child_id, ts, kind, duration_sec) VALUES (?, ?, ?, ?, ?)', uid('pv_'), childId, at, 'privacy_key', 0);
-    const r = evaluate({ childId, deviceId: null, signals: { privacyKey: true }, persist: false });
+    await run('INSERT INTO privacy_events (id, child_id, ts, kind, duration_sec) VALUES (?, ?, ?, ?, ?)', uid('pv_'), childId, at, 'privacy_key', 0);
+    const r = await evaluate({ childId, deviceId: null, signals: { privacyKey: true }, persist: false });
     return { ...r, xiaoman: line.text, note: '这个键不设次数限制，也不需家长授权。按得越多，说明孩子越信任这套系统。' };
   }
 
-  const last = get('SELECT * FROM privacy_events WHERE child_id = ? AND duration_sec = 0 ORDER BY ts DESC LIMIT 1', childId);
+  const last = await get('SELECT * FROM privacy_events WHERE child_id = ? AND duration_sec = 0 ORDER BY ts DESC LIMIT 1', childId);
   if (last) {
     const dur = Math.max(0, Math.round((Date.now() - new Date(last.ts).getTime()) / 1000));
-    run('UPDATE privacy_events SET duration_sec = ? WHERE id = ?', dur, last.id);
+    await run('UPDATE privacy_events SET duration_sec = ? WHERE id = ?', dur, last.id);
   }
-  transaction(() => {
-    closeSegment(childId, at);
-    openSegment(childId, 'life', at, 'privacy_key', 0);
+  await transaction(async () => {
+    await closeSegment(childId, at);
+    await openSegment(childId, 'life', at, 'privacy_key', 0);
   });
   Object.assign(st, { zone: 'life', mode: 'privacy_off', segmentStart: at, lastDecision: '隐私键解除：先回到生活区，等信号确认再进学习区' });
-  const r = evaluate({ childId, deviceId: null, signals: { position: 'away' }, persist: false });
+  const r = await evaluate({ childId, deviceId: null, signals: { position: 'away' }, persist: false });
   return { ...r, xiaoman: '灯给你留着，你随时可以再按一次。', note: '解除后重新走一遍进入判定，不会有“刚才记录了多久”的追问。' };
 }
 
 /** 今天的三色时间轴：私人区只给色块，不给内容 */
-export function timeline(childId, date = localDate()) {
-  const rows = all(
+export async function timeline(childId, date = localDate()) {
+  const rows = await all(
     'SELECT * FROM zone_segments WHERE child_id = ? AND date = ? ORDER BY start_at ASC',
     childId, date
   );
@@ -282,11 +282,11 @@ export function timeline(childId, date = localDate()) {
   });
 }
 
-export function zoneTotals(childId, date = localDate()) {
-  const segs = timeline(childId, date);
+export async function zoneTotals(childId, date = localDate()) {
+  const segs = await timeline(childId, date);
   const totals = { study: 0, life: 0, private: 0, autonomous: 0 };
   for (const s of segs) totals[s.zone] = (totals[s.zone] || 0) + s.minutes;
-  const privateFalse = get(
+  const privateFalse = await get(
     `SELECT COUNT(*) AS n FROM zone_segments WHERE child_id = ? AND date = ? AND zone = 'study' AND source = 'missjudged'`,
     childId, date
   );
@@ -294,7 +294,7 @@ export function zoneTotals(childId, date = localDate()) {
     totals,
     summary: `今天专注学习 ${totals.study} 分钟，自由时间 ${totals.life} 分钟，私人时间 ${totals.private} 分钟。`,
     privateFalseRate: Number(privateFalse?.n || 0),
-    privacyKeyCount: Number(get('SELECT COUNT(*) AS n FROM privacy_events WHERE child_id = ? AND substr(ts,1,10) = ?', childId, date)?.n || 0)
+    privacyKeyCount: Number((await get('SELECT COUNT(*) AS n FROM privacy_events WHERE child_id = ? AND substr(ts,1,10) = ?', childId, date))?.n || 0)
   };
 }
 
