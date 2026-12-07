@@ -1897,14 +1897,6 @@ function parentDeviceCard(device, idx) {
     <div class="dev-meta">序列号 ${esc(device.sn || '—')} · 固件 ${esc(device.firmware || '—')} · 当前绑定 ${esc(o.child?.name || '—')}</div>
 
     <div class="dev-tiles">
-      <button class="dev-tile" data-act="device-bind-open" data-idx="${idx}">
-        <span class="dev-tile-ico t1">👥</span>
-        <span class="dev-tile-text"><b>绑定成员</b><small>切换到哪个孩子</small></span>
-      </button>
-      <button class="dev-tile" data-act="device-upgrade" data-id="${device.id || ''}">
-        <span class="dev-tile-ico t2">⬇️</span>
-        <span class="dev-tile-text"><b>固件更新</b><small>当前 ${esc(device.firmware || '最新')}</small></span>
-      </button>
       <button class="dev-tile" data-act="consent">
         <span class="dev-tile-ico t4">🛡️</span>
         <span class="dev-tile-text"><b>监护同意</b><small>重新确认授权</small></span>
