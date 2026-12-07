@@ -1475,7 +1475,6 @@ function parentHome() {
     { view: 'zone', ico: '🌱', tone: 'green', l: '学习区详情' },
     { view: 'talk', ico: '💬', tone: 'gold', l: '沟通建议' },
     { view: 'rules', ico: '📘', tone: 'blue', l: '家庭约定' },
-    { view: 'correct', ico: '✅', tone: 'blue', l: 'AI 批改', badge: (o.corrections || []).length || '' },
     { view: 'nego', ico: '🗣️', tone: 'gold', l: '协商事项', badge: pending || '' },
     { view: 'timeline', ico: '🕐', tone: 'violet', l: '时间分布' }
   ];
