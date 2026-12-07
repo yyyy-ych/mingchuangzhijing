@@ -70,6 +70,7 @@ const ROLE_TABS = {
     { key: 'families', label: '家庭管理', icon: '⌂', group: '家庭与账号' },
     { key: 'devices', label: '设备激活', icon: '▣', group: '设备运维' },
     { key: 'alerts', label: '设备告警', icon: '!', group: '设备运维' },
+    { key: 'repairers', label: '维修人员', icon: '⚙', group: '设备运维' },
     { key: 'subs', label: '订阅管理', icon: '¥', group: '商业与合规' },
     { key: 'orders', label: '订单管理', icon: '⇄', group: '商业与合规' }
   ]
@@ -472,7 +473,8 @@ const VIEW_META = {
     devices: ['设备激活', '注册、审核、换绑、诊断'],
     alerts: ['设备告警', '家长反馈与派发工单'],
     subs: ['订阅管理', '三种套餐、续费与退款'],
-    orders: ['订单管理', '硬件购买与订阅流水']
+    orders: ['订单管理', '硬件购买与订阅流水'],
+    repairers: ['维修人员', '维修团队台账、在岗状态与工单负载']
   }
 };
 
@@ -1985,14 +1987,15 @@ async function loadAdmin() {
     S.admin.compliance = {};
     return;
   }
-  const [data, fam, config, content, tone, subscriptions, assets, staff] = await Promise.all([
+  const [data, fam, config, content, tone, subscriptions, assets, staff, repairers] = await Promise.all([
     api('/api/admin/dashboard'), api('/api/admin/families'),
     api('/api/admin/config'), api('/api/admin/content'), api('/api/admin/tone'),
     api('/api/admin/subscriptions'), api('/api/admin/assets'),
-    api('/api/admin/staff')
+    api('/api/admin/staff'), api('/api/admin/repairers')
   ]);
   S.admin.data = { ...data, assets: assets.assets, categories: assets.categories };
   S.admin.staff = staff.staff || [];
+  S.admin.repairers = repairers.repairers || [];
   S.admin.families = fam.families;
   S.admin.config = config;
   S.admin.content = content;
@@ -2026,6 +2029,7 @@ function renderAdmin(tab) {
   if (tab === 'alerts') return adminAlerts();
   if (tab === 'subs') return adminSubs();
   if (tab === 'orders') return adminOrders();
+  if (tab === 'repairers') return adminRepairers();
   return adminOverview();
 }
 
@@ -2197,6 +2201,72 @@ function adminOrders() {
       </div>
     </div>
   </div>`;
+}
+
+function adminRepairers() {
+  const all = S.admin.repairers || [];
+  const filter = S.admin.repFilter || 'all';
+  const rows = filter === 'all' ? all : all.filter((r) => r.status === filter);
+  const STATUS = { active: ['在岗', 'green'], leave: ['休假', 'gold'], off: ['离职', 'line'] };
+  const count = (s) => all.filter((r) => r.status === s).length;
+  return `
+  <div class="stack">
+    <div class="notice"><b>维修人员管理：</b>维修团队的台账——姓名、联系方式、擅长领域与在岗状态。派发设备工单时按姓名关联，在办工单列实时统计每个人手上未完结的工单数；离职人员的记录保留在台账中便于追溯，但不再派新单。</div>
+    <div class="card">
+      <div class="card-hd">
+        <h3>维修人员</h3>
+        <span class="chip">在岗 ${count('active')} · 休假 ${count('leave')} · 离职 ${count('off')} · 共 ${all.length} 人</span>
+        <span class="spacer"></span>
+        <button class="btn btn-primary btn-sm" data-act="repairer-new">＋ 新增维修人员</button>
+      </div>
+      <div class="card-bd">
+        <div class="chip-row" style="margin-bottom:12px">
+          ${['all', 'active', 'leave', 'off'].map((s) => `
+          <button class="chip-btn ${filter === s ? 'active' : ''}" data-act="rep-filter" data-status="${s}">
+            ${s === 'all' ? `全部 ${all.length}` : `${STATUS[s][0]} ${count(s)}`}
+          </button>`).join('')}
+        </div>
+        <div style="max-height:420px;overflow:auto">
+          <table class="table"><thead><tr><th>姓名</th><th>电话</th><th>擅长领域</th><th>状态</th><th>在办工单</th><th>备注</th><th>操作</th></tr></thead><tbody>
+            ${rows.map((r) => `<tr>
+              <td><strong>${esc(r.name)}</strong></td>
+              <td class="tiny">${esc(r.phone || '—')}</td>
+              <td class="tiny">${esc(r.specialty || '—')}</td>
+              <td><span class="chip ${(STATUS[r.status] || ['', ''])[1]}">${(STATUS[r.status] || [r.status])[0]}</span></td>
+              <td>${r.openTickets ? `<b>${r.openTickets}</b> 单在办` : '<span class="muted">空闲</span>'}</td>
+              <td class="tiny muted">${esc(r.note || '—')}</td>
+              <td>
+                <button class="btn btn-ghost btn-sm" data-act="repairer-edit" data-id="${r.id}">编辑</button>
+                <button class="btn btn-danger btn-sm" data-act="repairer-del" data-id="${r.id}" data-name="${esc(r.name)}">删除</button>
+              </td>
+            </tr>`).join('') || '<tr><td colspan="7" class="muted small">没有符合条件的人员。</td></tr>'}
+          </tbody></table>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+function repairerFormFields(rp = {}) {
+  const STATUS = [['active', '在岗'], ['leave', '休假'], ['off', '离职']];
+  return `
+  <div class="field"><label>姓名</label><input class="input" id="rp-name" value="${esc(rp.name || '')}" placeholder="比如：王师傅" /></div>
+  <div class="field"><label>电话</label><input class="input" id="rp-phone" value="${esc(rp.phone || '')}" placeholder="13800000000" /></div>
+  <div class="field"><label>擅长领域</label><input class="input" id="rp-specialty" value="${esc(rp.specialty || '')}" placeholder="机械臂 / 电子纸 / 主控板…" /></div>
+  <div class="field"><label>在岗状态</label><select class="input" id="rp-status">
+    ${STATUS.map(([v, l]) => `<option value="${v}" ${rp.status === v ? 'selected' : ''}>${l}</option>`).join('')}
+  </select></div>
+  <div class="field"><label>备注</label><input class="input" id="rp-note" value="${esc(rp.note || '')}" placeholder="负责片区 / 返岗时间等" /></div>`;
+}
+
+function readRepairerForm() {
+  return {
+    name: document.getElementById('rp-name')?.value.trim() || '',
+    phone: document.getElementById('rp-phone')?.value.trim() || '',
+    specialty: document.getElementById('rp-specialty')?.value.trim() || '',
+    status: document.getElementById('rp-status')?.value || 'active',
+    note: document.getElementById('rp-note')?.value.trim() || ''
+  };
 }
 
 function adminOverview() {
@@ -3297,6 +3367,63 @@ document.addEventListener('click', async (e) => {
         await api(`${base}/${el.dataset.id}`, { method: 'DELETE' });
         closeModal();
         await loadAdmin(); renderShell(); toast('设备已删除，编号已重排', 'good');
+        return;
+      }
+      if (act === 'rep-filter') {
+        S.admin.repFilter = el.dataset.status;
+        renderShell();
+        return;
+      }
+      if (act === 'repairer-new') {
+        openModal({
+          title: '新增维修人员',
+          sub: '登记维修团队成员，派发设备工单时可指派给他们',
+          body: repairerFormFields(),
+          footer: `<button class="btn btn-ghost" data-act="close-modal">取消</button>
+                   <button class="btn btn-primary" data-act="repairer-create">登记</button>`
+        });
+        return;
+      }
+      if (act === 'repairer-create') {
+        const body = readRepairerForm();
+        await api('/api/admin/repairers', { method: 'POST', body });
+        closeModal();
+        await loadAdmin(); renderShell(); toast(`${body.name} 已加入维修台账`, 'good');
+        return;
+      }
+      if (act === 'repairer-edit') {
+        const rp = (S.admin.repairers || []).find((x) => x.id === el.dataset.id);
+        if (!rp) return;
+        openModal({
+          title: '编辑维修人员',
+          sub: rp.name,
+          body: repairerFormFields(rp),
+          footer: `<button class="btn btn-ghost" data-act="close-modal">取消</button>
+                   <button class="btn btn-primary" data-act="repairer-save" data-id="${rp.id}">保存</button>`
+        });
+        return;
+      }
+      if (act === 'repairer-save') {
+        const body = readRepairerForm();
+        await api(`/api/admin/repairers/${el.dataset.id}`, { method: 'PUT', body });
+        closeModal();
+        await loadAdmin(); renderShell(); toast('维修人员信息已更新', 'good');
+        return;
+      }
+      if (act === 'repairer-del') {
+        openModal({
+          title: '删除维修人员',
+          sub: `确定从台账中删除「${el.dataset.name}」吗？`,
+          body: '<div class="muted small">仅删除台账记录，已派发的工单不受影响。</div>',
+          footer: `<button class="btn btn-ghost" data-act="close-modal">再想想</button>
+                   <button class="btn btn-primary" data-act="repairer-del-confirm" data-id="${el.dataset.id}">确认删除</button>`
+        });
+        return;
+      }
+      if (act === 'repairer-del-confirm') {
+        await api(`/api/admin/repairers/${el.dataset.id}`, { method: 'DELETE' });
+        closeModal();
+        await loadAdmin(); renderShell(); toast('已从维修台账删除', 'good');
         return;
       }
       if (act === 'rebind-open') {

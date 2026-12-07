@@ -316,6 +316,56 @@ export function registerAdmin(router) {
     };
   });
 
+  /* ------------------------------ 维修人员管理 ------------------------------ */
+  const REPAIRER_STATUS = ['active', 'leave', 'off'];
+
+  router.get('/api/admin/repairers', async (ctx) => {
+    await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    const rows = await all('SELECT * FROM repairers ORDER BY created_at');
+    // 工单负载：未完结工单按 assignee（姓名）归到维修人员头上
+    const open = await all("SELECT assignee, COUNT(*) AS n FROM tickets WHERE status != 'resolved' AND assignee IS NOT NULL GROUP BY assignee");
+    const loadMap = Object.fromEntries(open.map((x) => [x.assignee, Number(x.n)]));
+    return { repairers: rows.map((r) => ({ ...r, openTickets: loadMap[r.name] || 0 })) };
+  });
+
+  router.post('/api/admin/repairers', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    const name = String(ctx.body.name || '').trim();
+    if (!name) throw badRequest('请填写维修人员姓名');
+    const status = ctx.body.status || 'active';
+    if (!REPAIRER_STATUS.includes(status)) throw badRequest('状态只能是 active/leave/off');
+    const id = uid('rp_');
+    await run('INSERT INTO repairers (id, name, phone, specialty, status, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      id, name, String(ctx.body.phone || '').trim(), String(ctx.body.specialty || '').trim(),
+      status, String(ctx.body.note || '').trim(), new Date().toISOString());
+    await audit(user, 'repairer.create', id, name);
+    return { ok: true, repairer: await get('SELECT * FROM repairers WHERE id = ?', id) };
+  });
+
+  router.put('/api/admin/repairers/:id', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    const rp = await get('SELECT * FROM repairers WHERE id = ?', ctx.params.id);
+    if (!rp) throw notFound('没有这个维修人员');
+    const name = String(ctx.body.name ?? rp.name).trim();
+    if (!name) throw badRequest('姓名不能为空');
+    const status = ctx.body.status ?? rp.status;
+    if (!REPAIRER_STATUS.includes(status)) throw badRequest('状态只能是 active/leave/off');
+    await run('UPDATE repairers SET name = ?, phone = ?, specialty = ?, status = ?, note = ? WHERE id = ?',
+      name, String(ctx.body.phone ?? rp.phone ?? ''), String(ctx.body.specialty ?? rp.specialty ?? ''),
+      status, String(ctx.body.note ?? rp.note ?? ''), rp.id);
+    await audit(user, 'repairer.update', rp.id, name);
+    return { ok: true, repairer: await get('SELECT * FROM repairers WHERE id = ?', rp.id) };
+  });
+
+  router.delete('/api/admin/repairers/:id', async (ctx) => {
+    const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin');
+    const rp = await get('SELECT * FROM repairers WHERE id = ?', ctx.params.id);
+    if (!rp) throw notFound('没有这个维修人员');
+    await run('DELETE FROM repairers WHERE id = ?', rp.id);
+    await audit(user, 'repairer.delete', rp.id, rp.name);
+    return { ok: true };
+  });
+
   router.post('/api/admin/alerts/:id/ack', async (ctx) => {
     const user = await requireRole(ctx, 'admin'); await requireScope(ctx, 'admin', 'support');
     const alert = await get('SELECT * FROM alerts WHERE id = ?', ctx.params.id);

@@ -537,6 +537,17 @@ CREATE TABLE IF NOT EXISTS ticket_replies (
   created_at TEXT
 );
 
+-- 维修人员台账：管理端维护，工单 assignee 按姓名关联统计负载
+CREATE TABLE IF NOT EXISTS repairers (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  phone TEXT,
+  specialty TEXT,                 -- 擅长领域：机械臂 / 电子纸 / 主控板…
+  status TEXT DEFAULT 'active',   -- active 在岗 | leave 休假 | off 离职
+  note TEXT,
+  created_at TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_link_events_link_ts ON link_events(link_id, ts);
 CREATE INDEX IF NOT EXISTS idx_tasks_child_date ON tasks(child_id, date);
 CREATE INDEX IF NOT EXISTS idx_posture_session ON posture_samples(session_id);
@@ -612,6 +623,17 @@ async function initDb() {
     if (!Number((await get('SELECT COUNT(*) AS n FROM compliance_filings'))?.n || 0)) {
       await run(`INSERT INTO compliance_filings (id, kind, title, reference, status, note, filed_at)
                  VALUES (?, ?, ?, ?, ?, ?, ?)`, 'cf_boot_1', 'children_data_rule', '儿童个人信息处理规则', 'PIPL-31', 'filed', '监护人单独同意已留档', stampNow);
+    }
+    // 维修人员演示数据（空表时补种）
+    if (!Number((await get('SELECT COUNT(*) AS n FROM repairers'))?.n || 0)) {
+      for (const [id, name, phone, specialty, status, note] of [
+        ['rp_demo_wang', '王师傅', '13800000001', '机械臂 / 舵机校准', 'active', '负责华东片区上门维修'],
+        ['rp_demo_li', '李工', '13800000002', '电子纸副屏 / 显示排线', 'active', ''],
+        ['rp_demo_zhao', '赵工', '13800000003', '主控板 / 传感器', 'leave', '预计下周一返岗']
+      ]) {
+        await run(`INSERT INTO repairers (id, name, phone, specialty, status, note, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)`, id, name, phone, specialty, status, note, stampNow);
+      }
     }
     if (!Number((await get('SELECT COUNT(*) AS n FROM room_devices'))?.n || 0)) {
       const kids = await all("SELECT id, family_id FROM users WHERE role = 'child'");
