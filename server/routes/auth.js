@@ -37,6 +37,20 @@ export function registerAuth(router) {
     return { token: issueToken(user), user: publicUser(user) };
   });
 
+  /** 维修人员登录：用 repairers 台账的 username / pin，返回 repairer 身份 token。 */
+  router.post('/api/auth/repairer-login', async (ctx) => {
+    const username = String(ctx.body.username || '').trim().toLowerCase();
+    const pin = String(ctx.body.pin || '').trim();
+    if (!username || !pin) throw badRequest('要填账号和密码');
+    const rp = await get('SELECT * FROM repairers WHERE username = ?', username);
+    if (!rp || !verifyPin(rp, pin)) throw unauthorized('账号或密码不对');
+    if (rp.status === 'off') throw unauthorized('该账号已离职停用');
+    return {
+      token: issueToken({ id: rp.id, role: 'repairer' }),
+      user: { id: rp.id, name: rp.name, role: 'repairer', phone: rp.phone, specialty: rp.specialty, status: rp.status }
+    };
+  });
+
   /** 家长注册：创建家庭 + 家长账号，注册即登录。 */
   router.post('/api/auth/register', async (ctx) => {
     const name = String(ctx.body.name || '').trim().slice(0, 20);
@@ -127,6 +141,9 @@ export function registerAuth(router) {
 
   router.get('/api/auth/me', (ctx) => {
     if (!ctx.user) throw unauthorized();
+    if (ctx.user.role === 'repairer') {
+      return { user: { id: ctx.user.id, name: ctx.user.name, role: 'repairer', phone: ctx.user.phone, specialty: ctx.user.specialty, status: ctx.user.status } };
+    }
     return { user: publicUser(ctx.user) };
   });
 

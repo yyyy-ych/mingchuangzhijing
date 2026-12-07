@@ -537,10 +537,12 @@ CREATE TABLE IF NOT EXISTS ticket_replies (
   created_at TEXT
 );
 
--- 维修人员台账：管理端维护，工单 assignee 按姓名关联统计负载
+-- 维修人员台账：管理端维护，工单 assignee 按姓名关联统计负载；username/pin 用于维修端独立登录
 CREATE TABLE IF NOT EXISTS repairers (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
+  username TEXT,
+  pin TEXT,
   phone TEXT,
   specialty TEXT,                 -- 擅长领域：机械臂 / 电子纸 / 主控板…
   status TEXT DEFAULT 'active',   -- active 在岗 | leave 休假 | off 离职
@@ -592,6 +594,11 @@ async function initDb() {
     const stmts = SCHEMA.split(';').map((s) => s.trim()).filter(Boolean);
     await c.batch(stmts, 'write');
 
+    // 迁移：旧库 repairers 表补 username / pin 列（列已存在时报错忽略）
+    for (const col of ['username', 'pin']) {
+      try { await c.execute(`ALTER TABLE repairers ADD COLUMN ${col} TEXT`); } catch { /* 已存在 */ }
+    }
+
     const stampNow = new Date().toISOString();
     // 预置默认套餐（已存在则跳过）
     for (const [id, code, name, price, months, desc] of [
@@ -624,15 +631,15 @@ async function initDb() {
       await run(`INSERT INTO compliance_filings (id, kind, title, reference, status, note, filed_at)
                  VALUES (?, ?, ?, ?, ?, ?, ?)`, 'cf_boot_1', 'children_data_rule', '儿童个人信息处理规则', 'PIPL-31', 'filed', '监护人单独同意已留档', stampNow);
     }
-    // 维修人员演示数据（空表时补种）
+    // 维修人员演示数据（空表时补种）；pin 存明文「1234」，verifyPin 兼容明文
     if (!Number((await get('SELECT COUNT(*) AS n FROM repairers'))?.n || 0)) {
-      for (const [id, name, phone, specialty, status, note] of [
-        ['rp_demo_wang', '王师傅', '13800000001', '机械臂 / 舵机校准', 'active', '负责华东片区上门维修'],
-        ['rp_demo_li', '李工', '13800000002', '电子纸副屏 / 显示排线', 'active', ''],
-        ['rp_demo_zhao', '赵工', '13800000003', '主控板 / 传感器', 'leave', '预计下周一返岗']
+      for (const [id, name, username, phone, specialty, status, note] of [
+        ['rp_demo_wang', '王师傅', 'wang', '13800000001', '机械臂 / 舵机校准', 'active', '负责华东片区上门维修'],
+        ['rp_demo_li', '李工', 'li', '13800000002', '电子纸副屏 / 显示排线', 'active', ''],
+        ['rp_demo_zhao', '赵工', 'zhao', '13800000003', '主控板 / 传感器', 'leave', '预计下周一返岗']
       ]) {
-        await run(`INSERT INTO repairers (id, name, phone, specialty, status, note, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)`, id, name, phone, specialty, status, note, stampNow);
+        await run(`INSERT INTO repairers (id, name, username, pin, phone, specialty, status, note, created_at)
+                   VALUES (?, ?, ?, '1234', ?, ?, ?, ?, ?)`, id, name, username, phone, specialty, status, note, stampNow);
       }
     }
     if (!Number((await get('SELECT COUNT(*) AS n FROM room_devices'))?.n || 0)) {

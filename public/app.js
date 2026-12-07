@@ -12,11 +12,12 @@ const S = {
   user: null,
   meta: null,
   accounts: [],
-  tab: { child: 'home', parent: 'today', admin: 'overview' },
+  tab: { child: 'home', parent: 'today', admin: 'overview', repairer: 'tickets' },
   kid: { overview: null, chat: [], chatView: [], plusOpen: false, tipClosed: false, room: null, rewards: null, zone: null, session: null, signals: null, parse: null, lastReply: null, objections: [], rules: null, virtualRoom: null, roomDevices: null, mode: '写作业', sub: null },
   parent: { childId: null, overview: null, objections: null, parse: null, children: [], corrections: null, notifications: [], boundary: null, subscription: null, templates: [], sub: null },
   pendingOcr: null,
   admin: { data: null, audit: null, families: null, familyId: null, famView: 'list', devView: 'list', devFamilyId: null, devFilter: 'all', alertFilter: 'all', ticketFilter: 'all', config: null, content: null, tone: null, subscriptions: null, compliance: null },
+  repairer: { me: null, stats: null, tickets: [], filter: 'open' },
   spec: { overview: null, links: null, machines: null, levels: null, redlines: null, scenarios: null, flags: null }
 };
 
@@ -29,17 +30,17 @@ const hhmm = (iso) => {
   const d = new Date(new Date(iso).getTime() + 8 * 3600e3);
   return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
 };
-const roleLabel = { child: '孩子端', parent: '家长端', admin: '管理端' };
+const roleLabel = { child: '孩子端', parent: '家长端', admin: '管理端', repairer: '维修端' };
 const APP_FEATURES = 'popup=yes,width=430,height=860,menubar=no,toolbar=no,location=no,status=no';
-const isAppRole = (role) => role === 'child' || role === 'parent';
+const isAppRole = (role) => role === 'child' || role === 'parent' || role === 'repairer';
 const appPathForRole = (role) => `/app/${role}`;
-const appRoleFromPath = () => (/^\/app\/(child|parent)\/?$/.exec(location.pathname) || [])[1] || null;
+const appRoleFromPath = () => (/^\/app\/(child|parent|repairer)\/?$/.exec(location.pathname) || [])[1] || null;
 // 三端会话各自独立：主网页（只登管理端）、孩子端、家长端各存各的 token，可同时登录互不影响
 const authKey = () => `xc_token_${appRoleFromPath() || 'admin'}`;
 
 let installPrompt = null;
 const standaloneRole = appRoleFromPath();
-if (standaloneRole) {
+if (standaloneRole === 'child' || standaloneRole === 'parent') {
   const manifest = document.createElement('link');
   manifest.rel = 'manifest';
   manifest.href = standaloneRole === 'child' ? '/manifest-child.webmanifest' : '/manifest-parent.webmanifest';
@@ -73,6 +74,10 @@ const ROLE_TABS = {
     { key: 'repairers', label: '维修人员', icon: '⚙', group: '设备运维' },
     { key: 'subs', label: '订阅管理', icon: '¥', group: '商业与合规' },
     { key: 'orders', label: '订单管理', icon: '⇄', group: '商业与合规' }
+  ],
+  repairer: [
+    { key: 'tickets', label: '我的工单', icon: '▣', group: '工作' },
+    { key: 'me', label: '我的', icon: '⚙', group: '工作' }
   ]
 };
 
@@ -266,7 +271,29 @@ function renderPortalLogin(mode = 'login') {
   </div>`;
 }
 
+function renderRepairerLogin() {
+  $root.innerHTML = `
+  <div class="app-login role-repairer">
+    <div class="app-login-card">
+      <div class="app-login-mark">修</div>
+      <h2>维修端登录</h2>
+      <p>输入运维管理员分配给你的维修账号。</p>
+      <div class="field">
+        <label>账号</label>
+        <input class="input" id="login-user" placeholder="wang" autocomplete="username" />
+      </div>
+      <div class="field">
+        <label>密码（演示账号统一 1234）</label>
+        <input class="input" id="login-pin" type="password" placeholder="1234" autocomplete="current-password" />
+      </div>
+      <div class="login-error" id="login-error"></div>
+      <button class="btn btn-primary btn-block" data-act="login">进入维修端</button>
+    </div>
+  </div>`;
+}
+
 function renderAppLogin(role) {
+  if (role === 'repairer') return renderRepairerLogin();
   const accounts = S.accounts.filter((a) => a.role === role);
   const isKid = role === 'child';
   $root.innerHTML = `
@@ -388,7 +415,9 @@ function renderLauncher(role) {
 async function doLogin(username, pin, popup = null) {
   const errEl = document.getElementById('login-error');
   try {
-    const out = await api('/api/auth/login', { method: 'POST', body: { username, pin } });
+    const out = appRoleFromPath() === 'repairer'
+      ? await api('/api/auth/repairer-login', { method: 'POST', body: { username, pin } })
+      : await api('/api/auth/login', { method: 'POST', body: { username, pin } });
     if (!appRoleFromPath() && isAppRole(out.user.role)) {
       if (errEl) errEl.textContent = `请到${roleLabel[out.user.role]} App 里登录`;
       return;
@@ -424,6 +453,7 @@ async function afterLogin() {
   if (S.user.role === 'child') await loadKid();
   if (S.user.role === 'parent') await loadParent();
   if (S.user.role === 'admin')   await loadAdmin();
+  if (S.user.role === 'repairer') await loadRepairer();
   renderShell();
   window.scrollTo(0, 0);
 }
@@ -442,6 +472,7 @@ async function refreshCurrentData() {
     if (S.user.role === 'child') await loadKid();
     else if (S.user.role === 'parent') await loadParent();
     else if (S.user.role === 'admin') await loadAdmin();
+    else if (S.user.role === 'repairer') await loadRepairer();
     renderShell();
     const next = document.querySelector('.mobile-scroll');
     if (next) next.scrollTop = boxTop;
@@ -475,6 +506,10 @@ const VIEW_META = {
     subs: ['订阅管理', '三种套餐、续费与退款'],
     orders: ['订单管理', '硬件购买与订阅流水'],
     repairers: ['维修人员', '维修团队台账、在岗状态与工单负载']
+  },
+  repairer: {
+    tickets: ['我的工单', '指派给我的设备维修工单'],
+    me: ['我的', '我的维修人员信息']
   }
 };
 
@@ -482,7 +517,7 @@ let lastAnimatedView = '';
 
 function renderShell() {
   const role = S.user.role;
-  if (role === 'child' || role === 'parent') {
+  if (isAppRole(role)) {
     $root.innerHTML = renderMobileShell(role);
     return;
   }
@@ -578,6 +613,11 @@ function topRight(role) {
     return `<span class="chip line">${esc(S.parent.overview?.child?.name || '')} · ${S.parent.overview?.child?.grade || ''} 年级</span>
       <span class="chip">${esc(S.parent.overview?.band?.label || '')}</span>`;
   }
+  if (role === 'repairer') {
+    const st = { active: '在岗', leave: '休假', off: '离职' }[S.repairer.me?.status] || '';
+    const open = S.repairer.stats?.open || 0;
+    return `<span class="chip green">${esc(st)}</span><span class="chip ${open ? 'red' : 'green'}">待处理 ${open}</span>`;
+  }
   const o = S.admin.data?.overview;
   const unacked = S.user.roleScope === 'support'
     ? (S.admin.data?.alerts || []).filter((a) => !a.ack).length
@@ -591,6 +631,7 @@ function topRight(role) {
 function renderBody(role) {
   if (role === 'child') return renderKid(S.tab.child);
   if (role === 'parent') return renderParent(S.tab.parent);
+  if (role === 'repairer') return renderRepairer(S.tab.repairer);
   return renderAdmin(S.tab.admin);
 }
 
@@ -1966,6 +2007,85 @@ function parentRules() {
         <button class="btn btn-sm btn-ghost" data-act="rule-toggle" data-id="${rule.id}" data-enabled="${rule.enabled ? 0 : 1}">${rule.enabled ? '撤销这条' : '重新启用'}</button>
       </div>` : '<div class="muted small">还没有时间规则。</div>'}
     </div>
+  </div>`;
+}
+
+/* ============================================================
+   维修端
+   ============================================================ */
+async function loadRepairer() {
+  const [overview, tickets] = await Promise.all([
+    api('/api/repairer/overview'), api('/api/repairer/tickets')
+  ]);
+  S.repairer.me = overview.me;
+  S.repairer.stats = overview.stats;
+  S.repairer.tickets = tickets.tickets || [];
+}
+
+function renderRepairer(tab) {
+  if (tab === 'me') return renderRepairerMe();
+  return renderRepairerTickets();
+}
+
+function renderRepairerTickets() {
+  const all = S.repairer.tickets || [];
+  const filter = S.repairer.filter || 'open';
+  const rows = filter === 'all' ? all : all.filter((t) => t.status === filter);
+  const STATUS = { open: ['待处理', 'red'], processing: ['处理中', 'gold'], resolved: ['已完成', 'green'] };
+  const count = (s) => all.filter((t) => t.status === s).length;
+  return `
+  <div class="stack">
+    <div class="notice"><b>我的工单：</b>这里只显示指派给你的设备维修工单。接单后标记「处理中」，修完标记「已完成」并填写维修记录。</div>
+    <div class="card">
+      <div class="card-hd"><h3>我的工单</h3><span class="chip">待处理 ${count('open')} · 处理中 ${count('processing')} · 已完成 ${count('resolved')}</span></div>
+      <div class="card-bd">
+        <div class="chip-row" style="margin-bottom:12px">
+          ${['open', 'processing', 'resolved', 'all'].map((s) => `
+          <button class="chip-btn ${filter === s ? 'active' : ''}" data-act="repairer-filter" data-status="${s}">
+            ${s === 'all' ? `全部 ${all.length}` : `${STATUS[s][0]} ${count(s)}`}
+          </button>`).join('')}
+        </div>
+        ${rows.length ? rows.map((t) => `
+        <div class="ticket-card" style="border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px">
+          <div class="row" style="justify-content:space-between;align-items:center">
+            <div>
+              <b>${esc(t.title || '设备维修工单')}</b>
+              <div class="tiny muted">${esc(t.deviceLabel)} · 优先级 ${esc(t.priority || '普通')}</div>
+            </div>
+            <span class="chip ${STATUS[t.status]?.[1] || ''}">${STATUS[t.status]?.[0] || t.status}</span>
+          </div>
+          ${t.body ? `<div class="muted small" style="margin-top:8px">${esc(t.body)}</div>` : ''}
+          ${(t.replies || []).length ? `<div class="tiny" style="margin-top:8px;border-top:1px dashed var(--line);padding-top:8px">${t.replies.map((r) => `<div style="margin:4px 0"><b>${esc(r.author)}</b>：${esc(r.body)}</div>`).join('')}</div>` : ''}
+          <div class="row wrap" style="gap:8px;margin-top:12px">
+            ${t.status === 'open' ? `<button class="btn btn-primary btn-sm" data-act="repairer-take" data-id="${t.id}">接单并开始处理</button>` : ''}
+            ${t.status === 'processing' ? `<button class="btn btn-primary btn-sm" data-act="repairer-done" data-id="${t.id}">标记完成</button>` : ''}
+            ${t.status !== 'resolved' ? `<button class="btn btn-ghost btn-sm" data-act="repairer-reply" data-id="${t.id}" data-title="${esc(t.title || '')}">写维修记录</button>` : ''}
+          </div>
+        </div>`).join('') : '<div class="muted small">当前没有符合条件的工单。</div>'}
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderRepairerMe() {
+  const me = S.repairer.me || {};
+  const st = { active: '在岗', leave: '休假', off: '离职' }[me.status] || '—';
+  const stats = S.repairer.stats || {};
+  return `
+  <div class="stack">
+    <div class="card">
+      <div class="card-hd"><h3>我的信息</h3></div>
+      <div class="card-bd">
+        <div class="mine-list">
+          <div class="mine-row static"><span class="mine-row-ico">👤</span><b>姓名</b><span class="mine-row-val">${esc(me.name || '—')}</span></div>
+          <div class="mine-row static"><span class="mine-row-ico">📞</span><b>电话</b><span class="mine-row-val">${esc(me.phone || '—')}</span></div>
+          <div class="mine-row static"><span class="mine-row-ico">🛠</span><b>擅长领域</b><span class="mine-row-val">${esc(me.specialty || '—')}</span></div>
+          <div class="mine-row static"><span class="mine-row-ico">📌</span><b>在岗状态</b><span class="mine-row-val">${st}</span></div>
+        </div>
+        <div class="notice" style="margin-top:12px"><b>我的工单统计：</b>待处理 ${stats.open || 0} · 处理中 ${stats.processing || 0} · 已完成 ${stats.resolved || 0} · 共 ${stats.total || 0}</div>
+      </div>
+    </div>
+    <button class="btn btn-danger" data-act="logout">退出登录</button>
   </div>`;
 }
 
@@ -3424,6 +3544,39 @@ document.addEventListener('click', async (e) => {
         await api(`/api/admin/repairers/${el.dataset.id}`, { method: 'DELETE' });
         closeModal();
         await loadAdmin(); renderShell(); toast('已从维修台账删除', 'good');
+        return;
+      }
+      if (act === 'repairer-filter') {
+        S.repairer.filter = el.dataset.status;
+        renderShell();
+        return;
+      }
+      if (act === 'repairer-take') {
+        await api(`/api/repairer/tickets/${el.dataset.id}/status`, { method: 'POST', body: { status: 'processing' } });
+        await loadRepairer(); renderShell(); toast('已接单，开始处理', 'good');
+        return;
+      }
+      if (act === 'repairer-done') {
+        await api(`/api/repairer/tickets/${el.dataset.id}/status`, { method: 'POST', body: { status: 'resolved' } });
+        await loadRepairer(); renderShell(); toast('工单已完成', 'good');
+        return;
+      }
+      if (act === 'repairer-reply') {
+        openModal({
+          title: '写维修记录',
+          sub: el.dataset.title || '设备维修工单',
+          body: `<div class="field"><label>维修记录</label><textarea class="input" id="reply-body" rows="4" placeholder="故障原因、处理过程、更换的部件等"></textarea></div>`,
+          footer: `<button class="btn btn-ghost" data-act="close-modal">取消</button>
+                   <button class="btn btn-primary" data-act="repairer-reply-save" data-id="${el.dataset.id}">提交记录</button>`
+        });
+        return;
+      }
+      if (act === 'repairer-reply-save') {
+        const body = document.getElementById('reply-body')?.value.trim() || '';
+        if (!body) return toast('要填写维修记录内容', 'bad');
+        await api(`/api/repairer/tickets/${el.dataset.id}/reply`, { method: 'POST', body: { body } });
+        closeModal();
+        await loadRepairer(); renderShell(); toast('维修记录已提交', 'good');
         return;
       }
       if (act === 'rebind-open') {

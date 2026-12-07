@@ -8,6 +8,7 @@ import { registerChild } from './routes/child.js';
 import { registerParent } from './routes/parent.js';
 import { registerAdmin } from './routes/admin.js';
 import { registerSpec } from './routes/spec.js';
+import { registerRepairer } from './routes/repairer.js';
 
 const router = createRouter();
 registerAuth(router);
@@ -16,6 +17,7 @@ registerChild(router);
 registerParent(router);
 registerAdmin(router);
 registerSpec(router);
+registerRepairer(router);
 
 router.get('/api/meta/routes', () => ({
   routes: router.list().sort((a, b) => a.path.localeCompare(b.path))

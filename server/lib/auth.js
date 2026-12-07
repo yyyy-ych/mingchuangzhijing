@@ -55,6 +55,12 @@ export async function authenticate(req) {
   const token = header.startsWith('Bearer ') ? header.slice(7) : null;
   const data = verifyToken(token);
   if (!data) return null;
+  // 维修人员独立于 users 表，token 里 role=repairer 时查 repairers 台账
+  if (data.role === 'repairer') {
+    const rp = await get('SELECT * FROM repairers WHERE id = ?', data.uid);
+    if (!rp) return null;
+    return { ...rp, role: 'repairer', pin: undefined };
+  }
   const user = await get('SELECT * FROM users WHERE id = ?', data.uid);
   if (!user) return null;
   return { ...user, pin: undefined };
