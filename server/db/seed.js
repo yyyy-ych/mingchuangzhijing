@@ -25,14 +25,15 @@ export const ROOM_DEVICE_DEFS = [
   { kind: 'led', name: '采集指示灯', icon: '🔴', is_gate: 1 }
 ];
 
-export function seed(db) {
+export async function seed(run) {
   const today = localDate();
   const yesterday = shiftDate(today, -1);
   const tomorrow = shiftDate(today, 1);
+  const stmts = [];
   const ins = (table, row) => {
     const keys = Object.keys(row);
     const sql = `INSERT INTO ${table} (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`;
-    db.prepare(sql).run(...keys.map((k) => (row[k] === undefined ? null : row[k])));
+    stmts.push([sql, keys.map((k) => (row[k] === undefined ? null : row[k]))]);
   };
 
   /* ------------------------------- 家庭与账号 ------------------------------- */
@@ -188,7 +189,7 @@ export function seed(db) {
     pushSample('fs_2', `19:${mm}`, !!ok, i + 3);
   });
   for (const r of postureRows) {
-    db.prepare(`INSERT INTO posture_samples (id,session_id,child_id,ts,eye_cm,chest_cm,head_deg,shoulder_deg,feet,back_deg,lux,remind_level,zone) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(...r);
+    stmts.push([`INSERT INTO posture_samples (id,session_id,child_id,ts,eye_cm,chest_cm,head_deg,shoulder_deg,feet,back_deg,lux,remind_level,zone) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, r]);
   }
 
   /* --------------------------------- 三区时间轴 -------------------------------- */
@@ -324,4 +325,6 @@ export function seed(db) {
   ins('compliance_filings', { id: 'cf_3', kind: 'app_filing', title: '教育类应用备案材料', reference: '待提交', status: 'pending', note: '演示环境不提交真实备案', filed_at: null });
   ins('ticket_replies', { id: 'trp_1', ticket_id: 'tk_1', author: '李工', role: 'admin', body: '已联系家长检查电源，若仍离线安排换机。', created_at: at(today, '10:02') });
   ins('config_overrides', { id: 'cfg_1', scope: 'negotiation', key: 'dailyQuota', value: '3', updated_by: 'u_admin', updated_at: at(shiftDate(today, -6), '10:00') });
+
+  for (const [sql, args] of stmts) await run(sql, ...args);
 }

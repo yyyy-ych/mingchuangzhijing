@@ -1,13 +1,14 @@
-import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, existsSync, unlinkSync } from 'node:fs';
+import { createClient } from '@libsql/client';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { seed, ROOM_DEVICE_DEFS } from './seed.js';
-import { localDate } from '../lib/http.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = join(__dirname, '..', '..', 'data');
 const DB_PATH = process.env.XUECANG_DB || join(DATA_DIR, 'xuecang.db');
+const TURSO_URL = process.env.TURSO_URL;
+const TURSO_TOKEN = process.env.TURSO_TOKEN;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS families (
@@ -71,6 +72,7 @@ CREATE TABLE IF NOT EXISTS room_devices (
   icon TEXT NOT NULL,
   is_on INTEGER NOT NULL DEFAULT 0,
   is_gate INTEGER NOT NULL DEFAULT 0,   -- cover/mic/led 为 1（隐私门控部件）
+  active_state TEXT DEFAULT 'active',
   updated_at TEXT
 );
 
@@ -361,6 +363,7 @@ CREATE TABLE IF NOT EXISTS tickets (
   id TEXT PRIMARY KEY,
   family_id TEXT,
   device_id TEXT,
+  kind TEXT,
   title TEXT,
   body TEXT,
   status TEXT,                    -- open | processing | resolved
@@ -375,6 +378,7 @@ CREATE TABLE IF NOT EXISTS alerts (
   device_id TEXT,
   level TEXT,                     -- info | warn | critical
   code TEXT,
+  kind TEXT,
   message TEXT,
   ts TEXT,
   ack INTEGER DEFAULT 0
@@ -541,192 +545,127 @@ CREATE INDEX IF NOT EXISTS idx_coin_child ON coin_ledger(child_id, ts);
 CREATE INDEX IF NOT EXISTS idx_chat_child ON chat_messages(child_id, ts);
 `;
 
-let db = null;
+let client = null;
+let initPromise = null;
+const txStore = new AsyncLocalStorage();
 
-export function getDb() {
-  if (db) return db;
-  if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true });
-  db = new DatabaseSync(DB_PATH);
-  db.exec('PRAGMA journal_mode = WAL;');
-  db.exec('PRAGMA foreign_keys = ON;');
-  db.exec(SCHEMA);
-  const addColumn = (table, column, def) => {
-    const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
-    if (!cols.includes(column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${def}`);
-  };
-  addColumn('users', 'role_scope', 'TEXT');
-  addColumn('objections', 'child_reply', 'TEXT');
-  addColumn('focus_sessions', 'mode', 'TEXT');
-  addColumn('coin_issuances', 'reason', 'TEXT');
-  addColumn('alerts', 'kind', 'TEXT');
-  addColumn('tickets', 'kind', 'TEXT');
-  // 房间部件激活状态列；新建设备默认已激活，不再人工审核。
-  addColumn('room_devices', 'active_state', "TEXT DEFAULT 'active'");
-  // 多孩子绑定：room_devices.child_ids 存 JSON 数组。
-  addColumn('room_devices', 'child_ids', "TEXT NOT NULL DEFAULT '[]'");
-  db.exec("UPDATE devices SET active_state = 'active' WHERE active_state = 'pending'");
-  db.exec("UPDATE room_devices SET active_state = 'active' WHERE active_state = 'pending'");
-  // 预置默认套餐（已存在则跳过），管理端可在「订阅管理 → 套餐管理」里增改上下架
-  const seedPlans = [
-    ['plan_monthly', 'monthly', '基础版', 39, 1, '单孩 · 包月'],
-    ['plan_annual', 'annual', '标准版', 399, 12, '单孩 · 年付'],
-    ['plan_family', 'family', '家庭版', 59, 1, '多孩同享 · 包月']
-  ];
-  const insPlan = db.prepare(
-    `INSERT OR IGNORE INTO subscription_plans (id, code, name, price, months, description, status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`
-  );
-  for (const [id, code, name, price, months, desc] of seedPlans) {
-    insPlan.run(id, code, name, price, months, desc, new Date().toISOString(), new Date().toISOString());
+function rawClient() {
+  if (!TURSO_URL || !TURSO_TOKEN) {
+    throw new Error('缺少 TURSO_URL / TURSO_TOKEN 环境变量（请在 .env 配置）');
   }
-  // 允许同一孩子拥有多台同类型房间部件（管理端可手工新建设备）。
-  db.exec('DROP INDEX IF EXISTS idx_room_devices_child_kind');
-  // 老库升级：room_devices.child_id 改为可空（支持解绑后未归属状态），需整表重建。
-  {
-    const childCol = db.prepare('PRAGMA table_info(room_devices)').all().find((c) => c.name === 'child_id');
-    if (childCol && childCol.notnull) {
-      db.exec(`
-        CREATE TABLE room_devices_new (
-          id TEXT PRIMARY KEY,
-          child_id TEXT,
-          child_ids TEXT NOT NULL DEFAULT '[]',
-          family_id TEXT NOT NULL,
-          kind TEXT NOT NULL,
-          name TEXT NOT NULL,
-          icon TEXT NOT NULL,
-          is_on INTEGER NOT NULL DEFAULT 0,
-          is_gate INTEGER NOT NULL DEFAULT 0,
-          active_state TEXT DEFAULT 'active',
-          updated_at TEXT
-        );
-        INSERT INTO room_devices_new (id, child_id, child_ids, family_id, kind, name, icon, is_on, is_gate, active_state, updated_at)
-          SELECT id, child_id, child_ids, family_id, kind, name, icon, is_on, is_gate, active_state, updated_at
-          FROM room_devices ORDER BY rowid;
-        DROP TABLE room_devices;
-        ALTER TABLE room_devices_new RENAME TO room_devices;
-      `);
-    }
-  }
-  const stampNow = new Date().toISOString();
-  if (!Number(db.prepare('SELECT COUNT(*) AS n FROM subscriptions').get()?.n || 0)) {
-    db.prepare(`INSERT INTO subscriptions (id, family_id, plan, price, status, started_at, expires_at, auto_renew, created_at)
-                VALUES (?, ?, 'monthly', 39, 'active', ?, ?, 1, ?)`)
-      .run('sub_bootstrap', 'fam_1', stampNow, stampNow, stampNow);
-  }
-  if (!Number(db.prepare('SELECT COUNT(*) AS n FROM room_items').get()?.n || 0)) {
-    const insertRoom = db.prepare(`INSERT INTO room_items (id, child_id, kind, label, pos, unlocked, placed, cost, created_at)
-                                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-    [['lamp', '小台灯', 22, 18, 1, 1, 2], ['plant', '绿植', 78, 20, 1, 1, 2],
-      ['desk', '书桌', 50, 55, 1, 1, 0], ['shelf', '书架', 85, 58, 0, 0, 3],
-      ['rug', '地毯', 50, 82, 0, 0, 3]].forEach(([kind, label, x, y, unlocked, placed, cost], i) => {
-      insertRoom.run(`ri_boot_${i}`, 'u_child_yu', kind, label, JSON.stringify({ x, y }), unlocked, placed, cost, stampNow);
-    });
-  }
-  if (!Number(db.prepare('SELECT COUNT(*) AS n FROM compliance_filings').get()?.n || 0)) {
-    db.prepare(`INSERT INTO compliance_filings (id, kind, title, reference, status, note, filed_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)`)
-      .run('cf_boot_1', 'children_data_rule', '儿童个人信息处理规则', 'PIPL-31', 'filed', '监护人单独同意已留档', stampNow);
-  }
-  const issuanceCount = Number(db.prepare('SELECT COUNT(*) AS n FROM coin_issuances').get()?.n || 0);
-  if (!issuanceCount) {
-    const balances = db.prepare(
-      `SELECT l.child_id, l.balance_after AS b FROM coin_ledger l
-        JOIN (SELECT child_id, MAX(rowid) AS r FROM coin_ledger GROUP BY child_id) x
-          ON x.child_id = l.child_id AND x.r = l.rowid`
-    ).all();
-    const stamp = new Date().toISOString();
-    const insert = db.prepare(
-      `INSERT INTO coin_issuances
-        (id, child_id, session_id, date, formula_version, reason, focused_minutes, pauses, heavy_distractions,
-         posture_samples, posture_rate, completed, base_coins, duration_bonus, continuity_bonus,
-         posture_bonus, completion_bonus, plan_bonus, delta, balance_after, breakdown, ts)
-       VALUES (?, ?, NULL, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ?, ?, ?, ?)`
-    );
-    for (const item of balances) {
-      const delta = Number(item.b || 0);
-      if (!delta) continue;
-      insert.run(
-        `ci_legacy_${item.child_id}`, item.child_id, localDate(), 'legacy-balance',
-        '历史余额迁移', delta, delta,
-        JSON.stringify({ formulaVersion: 'legacy-balance', note: '升级前账本余额，按原记录保留' }), stamp
-      );
-    }
-  }
-  db.prepare("UPDATE coin_issuances SET date = ? WHERE formula_version = 'legacy-balance'").run(localDate());
-  db.exec(
-    `UPDATE coin_issuances
-        SET delta = (SELECT balance_after FROM coin_ledger l WHERE l.child_id = coin_issuances.child_id ORDER BY l.ts DESC, l.rowid DESC LIMIT 1),
-            balance_after = delta
-      WHERE formula_version = 'legacy-balance'`
-  );
-  const linkCount = Number(db.prepare('SELECT COUNT(*) AS n FROM parent_child_links').get()?.n || 0);
-  if (!linkCount) {
-    db.prepare(
-      `INSERT OR IGNORE INTO parent_child_links (id, family_id, parent_id, child_id, relation, is_primary, created_at)
-       SELECT 'pcl_' || p.id || '_' || c.id, p.family_id, p.id, c.id, '家长', 0, ?
-         FROM users p JOIN users c ON c.family_id = p.family_id AND c.role = 'child'
-        WHERE p.role = 'parent'`
-    ).run(new Date().toISOString());
-  }
-  const row = db.prepare('SELECT COUNT(*) AS n FROM families').get();
-  if (!row || Number(row.n) === 0) seed(db);
-  // 房间部件补种：老库升级时 room_devices 为空，为每个孩子补 7 条默认部件。
-  if (!Number(db.prepare('SELECT COUNT(*) AS n FROM room_devices').get()?.n || 0)) {
-    const kids = db.prepare("SELECT id, family_id FROM users WHERE role = 'child'").all();
-    const insRoomDevice = db.prepare(
-      `INSERT OR IGNORE INTO room_devices (id, child_id, family_id, kind, name, icon, is_on, is_gate, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`
-    );
-    const stamp = new Date().toISOString();
-    for (const kid of kids) {
-      for (const def of ROOM_DEVICE_DEFS) {
-        insRoomDevice.run(`rd_${kid.id}_${def.kind}`, kid.id, kid.family_id, def.kind, def.name, def.icon, def.is_gate, stamp);
-      }
-    }
-  }
-  // 告警只保留家长端反馈：清掉历史自动检测生成的告警。
-  db.exec("DELETE FROM alerts WHERE code != 'PARENT_FEEDBACK'");
-  // 多孩子绑定回填：child_ids 为空时从主归属 child_id 生成。
-  db.exec("UPDATE room_devices SET child_ids = JSON_ARRAY(child_id) WHERE child_id IS NOT NULL AND (child_ids IS NULL OR child_ids = '[]')");
-  // 没有归属孩子的设备不应存在：部件与终端一律清理。
-  db.exec("DELETE FROM room_devices WHERE child_ids IS NULL OR child_ids = '[]'");
-  db.exec('DELETE FROM alerts WHERE device_id NOT IN (SELECT id FROM room_devices) AND device_id LIKE \'rd_%\'');
-  db.exec('DELETE FROM devices WHERE bound_child_id IS NULL');
-  db.exec("DELETE FROM alerts WHERE device_id NOT IN (SELECT id FROM devices) AND device_id LIKE 'dev_%'");
-  // 统一自动编号：房间部件按「家庭+类型」命名为 台灯1/台灯2…，终端按家庭命名为 学习终端1/2…。
-  {
-    const KIND_LABELS = { lamp: '台灯', arm: '机械臂', chair: '智能椅子', desk: '升降桌', cover: '镜头挡片', mic: '麦克风', led: '采集指示灯' };
-    const updRoom = db.prepare('UPDATE room_devices SET name = ? WHERE id = ?');
-    const counters = {};
-    for (const r of db.prepare('SELECT id, family_id, kind FROM room_devices ORDER BY family_id, kind, rowid').all()) {
-      const key = `${r.family_id}|${r.kind}`;
-      counters[key] = (counters[key] || 0) + 1;
-      updRoom.run(`${KIND_LABELS[r.kind] || r.kind}${counters[key]}`, r.id);
-    }
-    const updDev = db.prepare('UPDATE devices SET model = ? WHERE id = ?');
-    const devCount = {};
-    for (const d of db.prepare('SELECT id, family_id FROM devices ORDER BY family_id, rowid').all()) {
-      const key = d.family_id || 'none';
-      devCount[key] = (devCount[key] || 0) + 1;
-      updDev.run(`学习终端${devCount[key]}`, d.id);
-    }
-  }
-  return db;
+  if (!client) client = createClient({ url: TURSO_URL, authToken: TURSO_TOKEN });
+  return client;
 }
 
-export const all = (sql, ...params) => getDb().prepare(sql).all(...params);
-export const get = (sql, ...params) => getDb().prepare(sql).get(...params);
-export const run = (sql, ...params) => getDb().prepare(sql).run(...params);
+/** 当前查询客户端：处于事务中时用事务连接，否则用全局连接。 */
+function dbc() {
+  return txStore.getStore() || rawClient();
+}
+
+export const all = async (sql, ...params) =>
+  (await dbc().execute({ sql, args: params })).rows;
+
+export const get = async (sql, ...params) =>
+  (await dbc().execute({ sql, args: params })).rows[0] ?? null;
+
+export const run = async (sql, ...params) => {
+  const r = await dbc().execute({ sql, args: params });
+  return { changes: Number(r.rowsAffected ?? 0), lastInsertRowid: Number(r.lastInsertRowid ?? 0) };
+};
+
+async function initDb() {
+  if (initPromise) return initPromise;
+  initPromise = (async () => {
+    const c = rawClient();
+    // 建表（幂等）
+    const stmts = SCHEMA.split(';').map((s) => s.trim()).filter(Boolean);
+    await c.batch(stmts, 'write');
+
+    const stampNow = new Date().toISOString();
+    // 预置默认套餐（已存在则跳过）
+    for (const [id, code, name, price, months, desc] of [
+      ['plan_monthly', 'monthly', '基础版', 39, 1, '单孩 · 包月'],
+      ['plan_annual', 'annual', '标准版', 399, 12, '单孩 · 年付'],
+      ['plan_family', 'family', '家庭版', 59, 1, '多孩同享 · 包月']
+    ]) {
+      await run(`INSERT OR IGNORE INTO subscription_plans (id, code, name, price, months, description, status, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`, id, code, name, price, months, desc, stampNow, stampNow);
+    }
+    // 演示数据（仅家庭为空时写入）
+    if (!Number((await get('SELECT COUNT(*) AS n FROM families'))?.n || 0)) await seed(run);
+    // 兜底：空表补种（seed 已含，防老库为空）
+    if (!Number((await get('SELECT COUNT(*) AS n FROM subscriptions'))?.n || 0)) {
+      await run(`INSERT INTO subscriptions (id, family_id, plan, price, status, started_at, expires_at, auto_renew, created_at)
+                 VALUES (?, ?, 'monthly', 39, 'active', ?, ?, 1, ?)`, 'sub_bootstrap', 'fam_1', stampNow, stampNow, stampNow);
+    }
+    if (!Number((await get('SELECT COUNT(*) AS n FROM room_items'))?.n || 0)) {
+      for (const [kind, label, x, y, unlocked, placed, cost] of [
+        ['lamp', '小台灯', 22, 18, 1, 1, 2], ['plant', '绿植', 78, 20, 1, 1, 2],
+        ['desk', '书桌', 50, 55, 1, 1, 0], ['shelf', '书架', 85, 58, 0, 0, 3],
+        ['rug', '地毯', 50, 82, 0, 0, 3]
+      ]) {
+        await run(`INSERT INTO room_items (id, child_id, kind, label, pos, unlocked, placed, cost, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `ri_boot_${kind}`, 'u_child_yu', kind, label, JSON.stringify({ x, y }), unlocked, placed, cost, stampNow);
+      }
+    }
+    if (!Number((await get('SELECT COUNT(*) AS n FROM compliance_filings'))?.n || 0)) {
+      await run(`INSERT INTO compliance_filings (id, kind, title, reference, status, note, filed_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)`, 'cf_boot_1', 'children_data_rule', '儿童个人信息处理规则', 'PIPL-31', 'filed', '监护人单独同意已留档', stampNow);
+    }
+    if (!Number((await get('SELECT COUNT(*) AS n FROM room_devices'))?.n || 0)) {
+      const kids = await all("SELECT id, family_id FROM users WHERE role = 'child'");
+      for (const kid of kids) {
+        for (const def of ROOM_DEVICE_DEFS) {
+          await run(`INSERT OR IGNORE INTO room_devices (id, child_id, family_id, kind, name, icon, is_on, is_gate, updated_at)
+                     VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`, `rd_${kid.id}_${def.kind}`, kid.id, kid.family_id, def.kind, def.name, def.icon, def.is_gate, stampNow);
+        }
+      }
+    }
+    // 数据规整（与本地版保持一致）
+    await run("UPDATE devices SET active_state = 'active' WHERE active_state = 'pending'");
+    await run("UPDATE room_devices SET active_state = 'active' WHERE active_state = 'pending'");
+    await run("DELETE FROM alerts WHERE code != 'PARENT_FEEDBACK'");
+    // 多孩子绑定回填：child_ids 为空时从主归属 child_id 生成
+    for (const rd of await all("SELECT id, child_id, child_ids FROM room_devices WHERE child_id IS NOT NULL AND (child_ids IS NULL OR child_ids = '[]')")) {
+      await run('UPDATE room_devices SET child_ids = ? WHERE id = ?', JSON.stringify([rd.child_id]), rd.id);
+    }
+    await run("DELETE FROM room_devices WHERE child_ids IS NULL OR child_ids = '[]'");
+    await run("DELETE FROM alerts WHERE device_id NOT IN (SELECT id FROM room_devices) AND device_id LIKE 'rd_%'");
+    await run('DELETE FROM devices WHERE bound_child_id IS NULL');
+    await run("DELETE FROM alerts WHERE device_id NOT IN (SELECT id FROM devices) AND device_id LIKE 'dev_%'");
+    // 统一自动编号：房间部件按「家庭+类型」，终端按家庭
+    const KIND_LABELS = { lamp: '台灯', arm: '机械臂', chair: '智能椅子', desk: '升降桌', cover: '镜头挡片', mic: '麦克风', led: '采集指示灯' };
+    const counters = {};
+    for (const r of await all('SELECT id, family_id, kind FROM room_devices ORDER BY family_id, kind, rowid')) {
+      const key = `${r.family_id}|${r.kind}`;
+      counters[key] = (counters[key] || 0) + 1;
+      await run('UPDATE room_devices SET name = ? WHERE id = ?', `${KIND_LABELS[r.kind] || r.kind}${counters[key]}`, r.id);
+    }
+    const devCount = {};
+    for (const d of await all('SELECT id, family_id FROM devices ORDER BY family_id, rowid')) {
+      const key = d.family_id || 'none';
+      devCount[key] = (devCount[key] || 0) + 1;
+      await run('UPDATE devices SET model = ? WHERE id = ?', `学习终端${devCount[key]}`, d.id);
+    }
+  })().catch((e) => { initPromise = null; throw e; });
+  return initPromise;
+}
+
+export async function getDb() {
+  await initDb();
+  return rawClient();
+}
 
 /** 读取管理端规则配置台的覆盖值；无覆盖时返回 fallback。兼容 'global.全键' 与 '分组.子键' 两种存法。 */
-export function configValue(key, fallback) {
+export async function configValue(key, fallback) {
   try {
     let row = null;
     if (key.includes('.')) {
       const [prefix, ...rest] = key.split('.');
-      row = get('SELECT value FROM config_overrides WHERE scope = ? AND key = ?', prefix, rest.join('.'));
+      row = await get('SELECT value FROM config_overrides WHERE scope = ? AND key = ?', prefix, rest.join('.'));
     }
-    if (!row) row = get('SELECT value FROM config_overrides WHERE scope = ? AND key = ?', 'global', key);
+    if (!row) row = await get('SELECT value FROM config_overrides WHERE scope = ? AND key = ?', 'global', key);
     if (!row) return fallback;
     const n = Number(row.value);
     return (row.value !== '' && Number.isFinite(n)) ? n : row.value;
@@ -734,30 +673,29 @@ export function configValue(key, fallback) {
     return fallback;
   }
 }
-export function transaction(fn) {
-  const d = getDb();
-  d.exec('BEGIN');
-  try {
-    const out = fn();
-    d.exec('COMMIT');
-    return out;
-  } catch (e) {
-    d.exec('ROLLBACK');
-    throw e;
-  }
+
+/** 事务：内部对 all/get/run 的调用自动走同一事务连接（AsyncLocalStorage 隔离）。 */
+export async function transaction(fn) {
+  const c = rawClient();
+  const tx = await c.transaction('write');
+  return txStore.run(tx, async () => {
+    try {
+      const out = await fn();
+      await tx.commit();
+      return out;
+    } catch (e) {
+      try { await tx.rollback(); } catch { /* ignore */ }
+      throw e;
+    }
+  });
 }
 
-export function resetDb() {
-  if (db) {
-    try { db.close(); } catch { /* ignore */ }
-    db = null;
-  }
-  const p = DB_PATH;
-  for (const suffix of ['', '-wal', '-shm']) {
-    if (existsSync(p + suffix)) {
-      try { unlinkSync(p + suffix); } catch { /* ignore */ }
-    }
-  }
+export async function resetDb() {
+  const tables = (await all("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_litestream%'"))
+    .map((r) => r.name);
+  for (const t of tables) await run(`DROP TABLE IF EXISTS "${t}"`);
+  initPromise = null;
+  await initDb();
 }
 
 export const dbPath = () => DB_PATH;

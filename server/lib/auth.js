@@ -50,37 +50,37 @@ export function verifyToken(token) {
   }
 }
 
-export function authenticate(req) {
+export async function authenticate(req) {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : null;
   const data = verifyToken(token);
   if (!data) return null;
-  const user = get('SELECT * FROM users WHERE id = ?', data.uid);
+  const user = await get('SELECT * FROM users WHERE id = ?', data.uid);
   if (!user) return null;
   return { ...user, pin: undefined };
 }
 
-export function requireUser(ctx) {
+export async function requireUser(ctx) {
   if (!ctx.user) throw unauthorized();
   return ctx.user;
 }
 
-export function requireRole(ctx, ...roles) {
-  const user = requireUser(ctx);
+export async function requireRole(ctx, ...roles) {
+  const user = await requireUser(ctx);
   if (!roles.includes(user.role)) throw forbidden('这个入口只对' + roles.map((r) => ({ child: '孩子', parent: '家长', admin: '运营' }[r] || r)).join('/') + '开放');
   return user;
 }
 
-export function requireScope(ctx, ...scopes) {
-  const user = requireUser(ctx);
+export async function requireScope(ctx, ...scopes) {
+  const user = await requireUser(ctx);
   const scope = user.role_scope || 'admin';
   if (!scopes.includes(scope)) throw forbidden('当前管理视角无此权限');
   return user;
 }
 
 /** 家长默认管理同家庭内的全部孩子；新加入的家长账号自动获得同样权限。 */
-export function childrenOfParent(parentId) {
-  const parent = get('SELECT family_id FROM users WHERE id = ?', parentId);
+export async function childrenOfParent(parentId) {
+  const parent = await get('SELECT family_id FROM users WHERE id = ?', parentId);
   if (!parent || !parent.family_id) return [];
   return all(
     `SELECT * FROM users WHERE family_id = ? AND role = 'child' ORDER BY grade ASC, name ASC`, parent.family_id
@@ -88,20 +88,20 @@ export function childrenOfParent(parentId) {
 }
 
 /** 家长可以预览孩子端；孩子只能看自己 */
-export function resolveChild(ctx, query = {}) {
-  const user = requireUser(ctx);
+export async function resolveChild(ctx, query = {}) {
+  const user = await requireUser(ctx);
   if (user.role === 'child') return get('SELECT * FROM users WHERE id = ?', user.id);
   const cid = query.child_id || query.childId;
   if (cid) {
-    const child = get('SELECT * FROM users WHERE id = ? AND role = ?', cid, 'child');
+    const child = await get('SELECT * FROM users WHERE id = ? AND role = ?', cid, 'child');
     if (!child) throw unauthorized('没有这个孩子');
     if (user.role === 'parent') {
-      const linked = childrenOfParent(user.id).some((c) => c.id === child.id);
+      const linked = (await childrenOfParent(user.id)).some((c) => c.id === child.id);
       if (!linked) throw forbidden('这个孩子不在你的管理范围内');
     }
     return child;
   }
-  const first = user.role === 'parent' ? childrenOfParent(user.id)[0] : null;
+  const first = user.role === 'parent' ? (await childrenOfParent(user.id))[0] : null;
   if (!first) throw unauthorized('你还没有管理中的孩子');
   return first;
 }
