@@ -1,0 +1,16 @@
+{
+  "name": "mingchuang-xuecang",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "明窗·智学舱 —— 小学生家庭学习辅助平台（本地全栈原型）",
+  "main": "server/server.js",
+  "scripts": {
+    "start": "node --watch server/server.js",
+    "dev": "node --watch server/server.js",
+    "reset": "node server/scripts/reset.js"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  }
+}

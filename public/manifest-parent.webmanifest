@@ -1,0 +1,14 @@
+{
+  "name": "明窗智学舱 · 家长端",
+  "short_name": "陪孩子",
+  "description": "今晚怎么陪孩子，三句话就够",
+  "start_url": "/app/parent",
+  "scope": "/app/parent",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F3F8F4",
+  "theme_color": "#2C9A6E",
+  "icons": [
+    { "src": "/icon-parent.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

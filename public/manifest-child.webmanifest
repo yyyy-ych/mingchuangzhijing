@@ -1,0 +1,14 @@
+{
+  "name": "明窗智学舱 · 孩子端",
+  "short_name": "我的小书房",
+  "description": "孩子自己的学习书房",
+  "start_url": "/app/child",
+  "scope": "/app/child",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#FFF8EE",
+  "theme_color": "#E49A3E",
+  "icons": [
+    { "src": "/icon-child.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

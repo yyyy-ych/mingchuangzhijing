@@ -1,0 +1,17 @@
+node_modules/
+*.log
+.env
+
+# 运行时数据库（首次运行自动生成演示数据，不入库）
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# 本地打包与测试产物
+_pack/
+_test/
+.playwright-cli/
+
+.DS_Store
+Thumbs.db
