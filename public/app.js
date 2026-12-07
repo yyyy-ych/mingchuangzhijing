@@ -31,7 +31,6 @@ const hhmm = (iso) => {
   return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
 };
 const roleLabel = { child: '孩子端', parent: '家长端', admin: '管理端', repairer: '维修端' };
-const APP_FEATURES = 'width=430,height=860,menubar=no,toolbar=no,scrollbars=no';
 const isAppRole = (role) => role === 'child' || role === 'parent' || role === 'repairer';
 const appPathForRole = (role) => `/app/${role}`;
 const appRoleFromPath = () => (/^\/app\/(child|parent|repairer)\/?$/.exec(location.pathname) || [])[1] || null;
@@ -272,11 +271,11 @@ function renderPortalLogin(mode = 'login') {
       <div class="login-panel" style="margin-top:12px">
         <h3 style="margin:0 0 10px">打开各端</h3>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button class="btn btn-ghost" data-act="open-app" data-role="child">👧 孩子端</button>
-          <button class="btn btn-ghost" data-act="open-app" data-role="parent">👨‍👩‍👧 家长端</button>
-          <button class="btn btn-ghost" data-act="open-app" data-role="repairer">🛠 维修端</button>
+          <a class="btn btn-ghost" href="/app/child" target="_blank" rel="noopener">👧 孩子端</a>
+          <a class="btn btn-ghost" href="/app/parent" target="_blank" rel="noopener">👨‍👩‍👧 家长端</a>
+          <a class="btn btn-ghost" href="/app/repairer" target="_blank" rel="noopener">🛠 维修端</a>
         </div>
-        <p class="login-tip" style="margin-top:8px">孩子端 / 家长端 / 维修端是独立 App 窗口，点击后单独打开，和管理端互不影响。</p>
+        <p class="login-tip" style="margin-top:8px">孩子端 / 家长端 / 维修端各自在新标签页打开，互不覆盖，和管理端互不影响。</p>
       </div>
     </div>
   </div>`;
@@ -405,22 +404,6 @@ async function doAdminRegister() {
   }
 }
 
-function openAppWindow(role) {
-  const url = appPathForRole(role);
-  const win = window.open(url, `xc_${role}`, APP_FEATURES);
-  if (win) return win;
-  // 弹窗被浏览器拦截时，退化为新标签页打开，保证三个端仍能“单独跳出来”
-  const a = document.createElement('a');
-  a.href = url;
-  a.target = '_blank';
-  a.rel = 'noopener';
-  a.style.display = 'none';
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  return null;
-}
-
 function renderLauncher(role) {
   const label = roleLabel[role] || 'App';
   $root.innerHTML = `
@@ -428,8 +411,8 @@ function renderLauncher(role) {
     <div class="launcher-card">
       <div class="launcher-mark">明</div>
       <h2>${label}已单独打开</h2>
-      <p>它在自己的 App 窗口里，不占这个页面。关掉窗口后可以从这里重新打开。</p>
-      <button class="btn btn-primary btn-block" data-act="open-app" data-role="${role}">重新打开 ${label}</button>
+      <p>它在自己的标签页里，不占这个页面。关掉后可以从这里重新打开。</p>
+      <a class="btn btn-primary btn-block" href="${appPathForRole(role)}" target="_blank" rel="noopener">重新打开 ${label}</a>
       <button class="btn btn-ghost btn-block" data-act="logout">退出登录</button>
     </div>
   </div>`;
@@ -2886,11 +2869,6 @@ document.addEventListener('click', async (e) => {
         document.getElementById('login-user').value.trim(),
         document.getElementById('login-pin').value.trim()
       );
-      return;
-    }
-    if (act === 'open-app') {
-      const win = openAppWindow(el.dataset.role);
-      if (win) win.focus();
       return;
     }
     if (act === 'install-app') {

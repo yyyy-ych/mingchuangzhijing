@@ -169,6 +169,7 @@ a { color: var(--blue-600); text-decoration: none; }
   font-size: 13px; font-weight: 550;
   transition: transform .18s cubic-bezier(.2,.8,.2,1), box-shadow .18s, background .18s, border-color .18s, color .18s;
   background: var(--white); color: var(--ink); white-space: nowrap;
+  text-decoration: none; cursor: pointer;
 }
 .btn::after {
   content: ''; position: absolute; inset: 0; pointer-events: none;
