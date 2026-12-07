@@ -334,9 +334,17 @@ export function registerAdmin(router) {
     if (!name) throw badRequest('请填写维修人员姓名');
     const status = ctx.body.status || 'active';
     if (!REPAIRER_STATUS.includes(status)) throw badRequest('状态只能是 active/leave/off');
+    const username = String(ctx.body.username || '').trim().toLowerCase();
+    const pin = String(ctx.body.pin || '').trim();
+    if (username) {
+      if (!/^[a-zA-Z0-9_]{3,24}$/.test(username)) throw badRequest('账号要 3-24 位字母、数字或下划线');
+      if (await get('SELECT id FROM repairers WHERE username = ?', username)) throw badRequest('这个维修账号已被占用');
+      if (pin.length < 4 || pin.length > 20 || /\s/.test(pin)) throw badRequest('设置了账号就必须填 4-20 位密码');
+    }
     const id = uid('rp_');
-    await run('INSERT INTO repairers (id, name, phone, specialty, status, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      id, name, String(ctx.body.phone || '').trim(), String(ctx.body.specialty || '').trim(),
+    await run('INSERT INTO repairers (id, name, username, pin, phone, specialty, status, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      id, name, username || null, username ? hashPin(pin) : null,
+      String(ctx.body.phone || '').trim(), String(ctx.body.specialty || '').trim(),
       status, String(ctx.body.note || '').trim(), new Date().toISOString());
     await audit(user, 'repairer.create', id, name);
     return { ok: true, repairer: await get('SELECT * FROM repairers WHERE id = ?', id) };
@@ -350,8 +358,19 @@ export function registerAdmin(router) {
     if (!name) throw badRequest('姓名不能为空');
     const status = ctx.body.status ?? rp.status;
     if (!REPAIRER_STATUS.includes(status)) throw badRequest('状态只能是 active/leave/off');
-    await run('UPDATE repairers SET name = ?, phone = ?, specialty = ?, status = ?, note = ? WHERE id = ?',
-      name, String(ctx.body.phone ?? rp.phone ?? ''), String(ctx.body.specialty ?? rp.specialty ?? ''),
+    const username = String(ctx.body.username ?? rp.username ?? '').trim().toLowerCase();
+    if (username) {
+      if (!/^[a-zA-Z0-9_]{3,24}$/.test(username)) throw badRequest('账号要 3-24 位字母、数字或下划线');
+      if (await get('SELECT id FROM repairers WHERE username = ? AND id != ?', username, rp.id)) throw badRequest('这个维修账号已被占用');
+    }
+    let pin = rp.pin;
+    if (ctx.body.pin) {
+      const p = String(ctx.body.pin).trim();
+      if (p.length < 4 || p.length > 20 || /\s/.test(p)) throw badRequest('密码要 4-20 位，不能有空格');
+      pin = hashPin(p);
+    }
+    await run('UPDATE repairers SET name = ?, username = ?, pin = ?, phone = ?, specialty = ?, status = ?, note = ? WHERE id = ?',
+      name, username || null, pin, String(ctx.body.phone ?? rp.phone ?? ''), String(ctx.body.specialty ?? rp.specialty ?? ''),
       status, String(ctx.body.note ?? rp.note ?? ''), rp.id);
     await audit(user, 'repairer.update', rp.id, name);
     return { ok: true, repairer: await get('SELECT * FROM repairers WHERE id = ?', rp.id) };

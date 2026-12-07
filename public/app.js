@@ -2371,6 +2371,8 @@ function repairerFormFields(rp = {}) {
   const STATUS = [['active', '在岗'], ['leave', '休假'], ['off', '离职']];
   return `
   <div class="field"><label>姓名</label><input class="input" id="rp-name" value="${esc(rp.name || '')}" placeholder="比如：王师傅" /></div>
+  <div class="field"><label>登录账号（可选，填了才能登录维修端）</label><input class="input" id="rp-username" value="${esc(rp.username || '')}" placeholder="3-24 位字母 / 数字 / 下划线" autocomplete="off" /></div>
+  <div class="field"><label>登录密码（${rp.username ? '留空则不改' : '4-20 位'})</label><input class="input" id="rp-pin" type="password" placeholder="${rp.username ? '留空不改密码' : '比如 1234'}" autocomplete="new-password" /></div>
   <div class="field"><label>电话</label><input class="input" id="rp-phone" value="${esc(rp.phone || '')}" placeholder="13800000000" /></div>
   <div class="field"><label>擅长领域</label><input class="input" id="rp-specialty" value="${esc(rp.specialty || '')}" placeholder="机械臂 / 电子纸 / 主控板…" /></div>
   <div class="field"><label>在岗状态</label><select class="input" id="rp-status">
@@ -2382,6 +2384,8 @@ function repairerFormFields(rp = {}) {
 function readRepairerForm() {
   return {
     name: document.getElementById('rp-name')?.value.trim() || '',
+    username: document.getElementById('rp-username')?.value.trim() || '',
+    pin: document.getElementById('rp-pin')?.value || '',
     phone: document.getElementById('rp-phone')?.value.trim() || '',
     specialty: document.getElementById('rp-specialty')?.value.trim() || '',
     status: document.getElementById('rp-status')?.value || 'active',

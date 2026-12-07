@@ -598,6 +598,11 @@ async function initDb() {
     for (const col of ['username', 'pin']) {
       try { await c.execute(`ALTER TABLE repairers ADD COLUMN ${col} TEXT`); } catch { /* 已存在 */ }
     }
+    // 兜底：演示维修人员补登录账号（旧数据 username 为空时补齐，密码统一 1234）
+    for (const [id, username] of [['rp_demo_wang', 'wang'], ['rp_demo_li', 'li'], ['rp_demo_zhao', 'zhao']]) {
+      const rp = await get(`SELECT id FROM repairers WHERE id = ? AND (username IS NULL OR username = '')`, id);
+      if (rp) await run(`UPDATE repairers SET username = ?, pin = '1234' WHERE id = ?`, username, id);
+    }
 
     const stampNow = new Date().toISOString();
     // 预置默认套餐（已存在则跳过）
