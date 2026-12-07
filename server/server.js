@@ -2,15 +2,9 @@ import './lib/env.js';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createRouter, HttpError, readJson, sendError, sendJson, serveStatic } from './lib/http.js';
-import { authenticate } from './lib/auth.js';
+import { sendJson, serveStatic } from './lib/http.js';
 import { getDb } from './db/index.js';
-import { registerAuth } from './routes/auth.js';
-import { registerMeta } from './routes/meta.js';
-import { registerChild } from './routes/child.js';
-import { registerParent } from './routes/parent.js';
-import { registerAdmin } from './routes/admin.js';
-import { registerSpec } from './routes/spec.js';
+import { handleApi } from './app.js';
 import { closeLiveReload, handleDevRequest, initLiveReload, isDevPath } from './lib/devReload.js';
 import { startSimulator, stopSimulator } from './engines/simulator.js';
 import { ensureDailyRewards } from './engines/rewards.js';
@@ -18,14 +12,6 @@ import { ensureDailyRewards } from './engines/rewards.js';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = join(__dirname, '..', 'public');
 const PORT = Number(process.env.PORT || 4310);
-
-const router = createRouter();
-registerAuth(router);
-registerMeta(router);
-registerChild(router);
-registerParent(router);
-registerAdmin(router);
-registerSpec(router);
 
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
@@ -37,35 +23,13 @@ const server = createServer(async (req, res) => {
   }
 
   if (pathname.startsWith('/api/')) {
-    try {
-      const match = router.match(req.method, pathname);
-      if (!match) throw new HttpError(404, 'route_not_found', `没有这个接口：${req.method} ${pathname}`, {
-        hint: '接口清单见 GET /api/meta/routes'
-      });
-      const query = Object.fromEntries(url.searchParams.entries());
-      let body = {};
-      if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
-        body = await readJson(req);
-      }
-      const ctx = {
-        req, res, query, body, params: match.params,
-        user: await authenticate(req)
-      };
-      const out = await match.handler(ctx);
-      sendJson(res, 200, out === undefined ? { ok: true } : out);
-    } catch (err) {
-      sendError(res, err instanceof HttpError ? err : Object.assign(err, { status: 500 }));
-    }
+    await handleApi(req, res);
     return;
   }
 
   if (req.method === 'GET' && serveStatic(res, PUBLIC_DIR, pathname)) return;
   sendJson(res, 404, { error: { code: 'not_found', message: '页面不存在' } });
 });
-
-router.get('/api/meta/routes', () => ({
-  routes: router.list().sort((a, b) => a.path.localeCompare(b.path))
-}));
 
 initLiveReload(server);
 
